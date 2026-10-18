@@ -482,6 +482,14 @@ jobs:
             wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/droidspaces_patch/ntsync_compat_${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch
             patch -p1 -F 3 < ntsync_base.patch || true
             patch -p1 -F 3 < ntsync_compat_${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch || true
+            # cgroup CPU/PID 限制 KABI 补丁
+            # 本机 KMI 冻结时 CONFIG_CFS_BANDWIDTH=n CONFIG_CGROUP_PIDS=n，
+            # 直接开这两项会让 task_group 512->768 字节、css_set 424->448 字节，
+            # vendor 模块按冻结布局编译，加载时 MODVERSIONS CRC 校验失败 -> bootloop。
+            # 该补丁把 CFS 带宽状态与 pids 控制器状态搬到结构体私有分配区，
+            # 使所有 KMI 可见结构体字节不变，两个配置即可正常开机。
+            wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/droidspaces_patch/fix_cgroup_limits_kabi_6.6.89.patch
+            patch -p1 -F 3 < fix_cgroup_limits_kabi_6.6.89.patch
             # 开启 Droidspaces 容器所需内核支持
             echo "CONFIG_PID_NS=y" >> ./arch/arm64/configs/gki_defconfig
             echo "CONFIG_IPC_NS=y" >> ./arch/arm64/configs/gki_defconfig
@@ -493,10 +501,19 @@ jobs:
             echo "CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y" >> ./arch/arm64/configs/gki_defconfig
             echo "CONFIG_NETFILTER_XT_TARGET_LOG=y" >> ./arch/arm64/configs/gki_defconfig
             echo "CONFIG_NETFILTER_XT_MATCH_RECENT=y" >> ./arch/arm64/configs/gki_defconfig
+            # 容器网络：macvlan 虚拟网卡
+            echo "CONFIG_MACVLAN=y" >> ./arch/arm64/configs/gki_defconfig
+            # 前台调度：UNIX socket 反查持有进程 + /proc/<pid>/task/<tid>/children
+            echo "CONFIG_UNIX_DIAG=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_PROC_CHILDREN=y" >> ./arch/arm64/configs/gki_defconfig
+            # 容器 CPU 限制（cgroup v2 cpu.max / cpu.weight），依赖 FAIR_GROUP_SCHED
+            echo "CONFIG_FAIR_GROUP_SCHED=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_CFS_BANDWIDTH=y" >> ./arch/arm64/configs/gki_defconfig
+            # 容器进程数限制（cgroup v2 pids.max）
+            # 容器内存限制走默认已开启的 CONFIG_MEMCG（memory.max / memory.low），无需额外配置
+            echo "CONFIG_CGROUP_PIDS=y" >> ./arch/arm64/configs/gki_defconfig
             # 未经测试的配置选项，可能导致bug
             #echo "CONFIG_CGROUP_DEVICE=y" >> ./arch/arm64/configs/gki_defconfig
-            #echo "CONFIG_CGROUP_PIDS=y" >> ./arch/arm64/configs/gki_defconfig
-            #echo "CONFIG_CFS_BANDWIDTH=y" >> ./arch/arm64/configs/gki_defconfig
             #echo "CONFIG_FW_LOADER_COMPRESS=y" >> ./arch/arm64/configs/gki_defconfig
             #echo "CONFIG_BRIDGE_NETFILTER=y" >> ./arch/arm64/configs/gki_defconfig
             #echo "CONFIG_NF_TABLES=y" >> ./arch/arm64/configs/gki_defconfig
@@ -676,6 +693,14 @@ jobs:
           sudo rm -rf /opt/ghc &
           sudo rm -rf /opt/hostedtoolcache/CodeQL &
           make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="ccache clang" LD="ld.lld" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error gki_defconfig &&
+          if [[ "${{ github.event.inputs.droidspaces_enable }}" != "false" ]]; then
+            for option in CFS_BANDWIDTH CGROUP_PIDS FAIR_GROUP_SCHED MODVERSIONS MEMCG; do
+              if ! grep -qx "CONFIG_${option}=y" out/.config; then
+                echo "错误：最终配置未启用 CONFIG_${option}，停止构建。" >&2
+                exit 1
+              fi
+            done
+          fi
           make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="$(pwd)/cc-wrapper" LD="$(pwd)/ld-wrapper" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error Image
           
           # 编译后时间劫持二次校验

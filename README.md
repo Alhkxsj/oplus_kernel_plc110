@@ -14,7 +14,7 @@ OnePlus Ace 5 Ultra (PLC110) Dimensity 9400+ 6.6.89 (MT6991) kernel build.
 - SUSFS
 - lz4 1.10.0 + zstd 1.5.7
 - ADIOS IO scheduler, Re-Kernel, BBR / Brutal
-- Droidspaces container (standard / extend)
+- Droidspaces container (standard / extend), incl. cgroup CPU / PID / memory limits
 - Baseband-guard
 - /proc/version spoof
 - Optional release publishing

@@ -313,6 +313,17 @@ if [[ "$APPLY_DROIDSPACES" == [sSeE] ]]; then
   echo "CONFIG_NETFILTER_XT_MATCH_RECENT=y" >> "$DEFCONFIG_FILE"
   # 开启 NTSync
   echo "CONFIG_NTSYNC=y" >> "$DEFCONFIG_FILE"
+  # 容器网络：macvlan 虚拟网卡
+  echo "CONFIG_MACVLAN=y" >> "$DEFCONFIG_FILE"
+  # 前台调度：UNIX socket 反查持有进程 + /proc/<pid>/task/<tid>/children
+  echo "CONFIG_UNIX_DIAG=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_PROC_CHILDREN=y" >> "$DEFCONFIG_FILE"
+  # 容器 CPU 限制（cgroup v2 cpu.max / cpu.weight），依赖 FAIR_GROUP_SCHED
+  echo "CONFIG_FAIR_GROUP_SCHED=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_CFS_BANDWIDTH=y" >> "$DEFCONFIG_FILE"
+  # 容器进程数限制（cgroup v2 pids.max）
+  # 容器内存限制走默认已开启的 CONFIG_MEMCG（memory.max / memory.low），无需额外配置
+  echo "CONFIG_CGROUP_PIDS=y" >> "$DEFCONFIG_FILE"
   cd common
   # SYSVIPC kABI 补丁：保证 task_struct 偏移不变，否则 vendor 模块加载失败
   wget https://github.com/Alhkxsj/oplus_kernel_plc110/raw/refs/heads/main/droidspaces_patch/fix_sysvipc_kabi_6_7_8.patch
@@ -327,6 +338,14 @@ if [[ "$APPLY_DROIDSPACES" == [sSeE] ]]; then
   wget https://github.com/Alhkxsj/oplus_kernel_plc110/raw/refs/heads/main/droidspaces_patch/ntsync_compat_android15-6.6.patch
   patch -p1 -F 3 < ntsync_base.patch || true
   patch -p1 -F 3 < ntsync_compat_android15-6.6.patch || true
+  # cgroup CPU/PID 限制 KABI 补丁
+  # 本机 KMI 冻结时 CONFIG_CFS_BANDWIDTH=n CONFIG_CGROUP_PIDS=n，
+  # 直接开这两项会让 task_group 512->768 字节、css_set 424->448 字节，
+  # vendor 模块按冻结布局编译，加载时 MODVERSIONS CRC 校验失败 -> bootloop。
+  # 该补丁把 CFS 带宽状态与 pids 控制器状态搬到结构体私有分配区，
+  # 使所有 KMI 可见结构体字节不变，两个配置即可正常开机。
+  wget https://github.com/Alhkxsj/oplus_kernel_plc110/raw/refs/heads/main/droidspaces_patch/fix_cgroup_limits_kabi_6.6.89.patch
+  patch -p1 -F 3 < fix_cgroup_limits_kabi_6.6.89.patch
   cd ..
   if [[ "$APPLY_DROIDSPACES" == [eE] ]]; then
     echo "正在启用容器环境扩展支持..."
@@ -407,7 +426,22 @@ fi
 # ===== 编译内核 =====
 echo ">>> 开始编译内核..."
 cd common
-make -j$(nproc --all) LLVM=-18 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnuabeihf- CC=clang LD=ld.lld HOSTCC=clang HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error gki_defconfig all
+BUILD_ARGS="LLVM=-18 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnuabeihf- CC=clang LD=ld.lld HOSTCC=clang HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error"
+make -j$(nproc --all) $BUILD_ARGS gki_defconfig
+
+# ===== 校验关键配置是否真的落进最终 .config =====
+# defconfig 里追加的行可能被依赖关系丢弃，必须以最终 .config 为准
+if [[ "$APPLY_DROIDSPACES" == [sSeE] ]]; then
+  for option in CFS_BANDWIDTH CGROUP_PIDS FAIR_GROUP_SCHED MODVERSIONS MEMCG; do
+    if ! grep -qx "CONFIG_${option}=y" out/.config; then
+      echo ">>> 错误：最终配置未启用 CONFIG_${option}，中止构建" >&2
+      exit 1
+    fi
+    echo ">>> 配置校验通过: CONFIG_${option}=y"
+  done
+fi
+
+make -j$(nproc --all) $BUILD_ARGS all
 echo ">>> 内核编译成功！"
 
 # ===== 选择使用 patch_linux (KPM补丁)=====

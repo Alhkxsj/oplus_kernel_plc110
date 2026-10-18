@@ -62,6 +62,83 @@ hmbird 6 项：
 - USER_NS + fix_oplus_bsp_midas ghost-task guard
 - SYSVIPC kABI patch 恢复
 - CVE-2026-43499 patch 已合入源码，构建流步骤已移除
+- cgroup CPU/PID 限制 KABI patch（见下）
+- 构建后校验 `out/.config` 里 Droidspaces 关键项确实为 y
+
+## 容器 CPU / 内存限制（CGROUP_PIDS + CFS_BANDWIDTH）
+
+### 背景
+
+Droidspaces 的「CPU 限制」和「内存限制」需要 cgroup v2 的 `cpu` / `memory` / `pids` 控制器：
+
+- CPU 限制（`cpu.max` / `cpu.weight`）→ `CONFIG_CFS_BANDWIDTH`
+- 进程数限制（`pids.max`）→ `CONFIG_CGROUP_PIDS`
+- 内存限制（`memory.max` / `memory.low`）→ `CONFIG_MEMCG`，defconfig 默认已开
+
+早期直接在 defconfig 追加这两项会 bootloop（commit `19de85d` / `1a65f91` 记录）。
+
+### 根因
+
+不是这两项本身有问题，是它们会改 KMI 冻结结构体的字节大小：
+
+| 结构体 | KMI 冻结 | 只加配置 | 原因 |
+|---|---|---|---|
+| `task_group` | 512 | **768** | `struct cfs_bandwidth` 从 0 字节变成 ~256 字节 |
+| `css_set` | 424 | **448** | `SUBSYS(pids)` 让 `subsys[]` 从 7 项变 8 项 |
+
+本机 `arch/arm64/configs/gki_defconfig` 带 `CONFIG_MODVERSIONS=y`，而 `/vendor/lib/modules` 下的模块是按冻结布局（`android/abi_gki_aarch64.stg`）编译的。结构体一变，模块加载时 CRC 校验失败，boot 早期关键 oplus 模块起不来 → bootloop。
+
+### 解法
+
+`droidspaces_patch/fix_cgroup_limits_kabi_6.6.89.patch`（源自 Goldzxcbug/sm8750_Droidspaces commit `a94c3d5`）：
+
+- 把 PIDS 控制器状态从 `cgroup_subsys` 枚举里摘出来，放到 `struct cgroup` / `struct css_set` 自己的私有分配区尾部（`cgroup_pids_kabi` / `css_set_pids_kabi`），启动期静态对象用独立静态存储
+- 把 CFS 带宽状态搬到 `task_group` 私有 slab 分配区（`cfs_bandwidth` 在结构体里退化成 0 字节占位），root 组和 rq 的 CSD 状态用独立静态存储
+- 控制器遍历改走 `CGROUP_SUBSYS_COUNT_ACTIVE`，KMI 可见的数组边界一个不动
+- KABI 保留槽（含 MTK `ANDROID_VENDOR_DATA_ARRAY`）一律当作有效数据，不复用
+
+### 实测（本机 MTK 6.6.89 树）
+
+`patch -p1 -F 3` 零 fuzz 应用（13 个文件，仅 `kernel/sched/core.c`、`kernel/sched/sched.h` 有 -1 行偏移），
+`kernel/cgroup/` + `kernel/sched/` 全部编译通过。pahole 结果与 `android/abi_gki_aarch64.stg` 完全一致：
+
+| 结构体 | KMI 冻结 | 打补丁 + 开配置后 |
+|---|---|---|
+| `task_group` | 512 | 512 |
+| `css_set` | 424 | 424 |
+| `cfs_rq` | 384 | 384 |
+| `cgroup` | 1920 | 1920 |
+| `cgroup_root` | 6272 | 6272 |
+
+注意：这些配置**只在 Droidspaces 开启时**追加，且必须先打 KABI 补丁再开配置。补丁只适用于 KMI 冻结时两项均为 `n` 的树。
+
+### 与 Goldzxcbug/sm8750_Droidspaces 的差异核对（2026-10）
+
+对方仓库 = cctv18/oppo_oplus_realme_sm8750 的分支。逐项核对结果：
+
+**已移植到本仓库**
+
+- `fix_cgroup_limits_kabi_6.6.89.patch`（对方 commit `a94c3d5`）
+- `MACVLAN` / `UNIX_DIAG` / `PROC_CHILDREN` 三个配置
+- 编译后校验 `out/.config` 里关键项确实为 y
+- `fix_oplus_bsp_midas.patch` 的 `CONFIG_REFCOUNT_FULL` 引用计数保护
+
+**已在我方内核源码中，无需再移植**（`Alhkxsj/android_kernel_oneplus_mt6991` 与 `cctv18/android_kernel_oneplus_mt6991` 同分支，但是各自独立 import 的历史）
+
+- CVE-2026-43499 rtmutex：源码已是新版 `scoped_guard(raw_spinlock, &waiter_task->pi_lock)` 写法（对方 patch 文件还是旧写法，**不要回退**）
+- `sched_move_task` 去掉未初始化的 `struct task_group *group`（对方 commit `4bb9993a0`）
+- binder `binder_add_freeze_work()` node UAF 修复（`prev` + `binder_put_node`）
+- binder `delivered_freeze` / `BINDER_WORK_FROZEN_BINDER` 全套
+- dma-buf CMA heap off-by-one（`vmf->pgoff >= buffer->pagecount`）
+- memcontrol `mem_cgroup_replace_folio`（MTK_VM_DEBUG）
+- ADIOS（`block/adios.c`）、TCP Brutal（`net/ipv4/tcp_brutal.c`）、Re-Kernel（`drivers/rekernel/`）驱动源码
+
+**有意不移植**
+
+- `other_patch/fengchi.patch`：风驰 scx 调度器，73 文件重写 hmbird。补丁要删 `tools/sched_ext/*`，而本树无这些文件，`patch` 会卡在交互式提问；且会覆盖本仓库已记录的 hmbird 修复。要移植须单独评估并补齐缺失文件。
+- hmbird `init_isolate_cpus()` 拓扑：对方把 cpu6 设为 `partial`，本仓库已按 4×A520 + 3×A725 + 1×X925 改为 `big`（MT6991 cpu6 是 A725），保持现状。
+- 对方 `fix_oplus_bsp_midas.patch` 里 `strscpy` → `strncpy` + `"ghost-task-sentinel"`：`TASK_COMM_LEN` 只有 16，该字符串 17 字符，`strncpy` 会导致 `comm` 没有结尾 NUL，属回退，不采纳。
+- `other_patch/cve-2026-43499-rtmutex-6.6.patch`：已删除。修复早已合入源码（commit `f5d6ab3fb`），构建流步骤也已移除，留着的是比源码更旧的写法，容易误导。
 
 ## 待办
 
