@@ -51,6 +51,17 @@ require_value() {
   fi
 }
 
+# Some tristate options are legitimately built as modules (for example
+# BT_HCIVHCI follows CONFIG_BT=m). Accept either built-in or module.
+require_tristate() {
+  local name=$1
+  checks=$((checks + 1))
+  if ! grep -qE "^CONFIG_${name}=(y|m)$" "$CONFIG_FILE"; then
+    echo "verify-config: missing CONFIG_${name}=y|m" >&2
+    failed=1
+  fi
+}
+
 # README promises these two are built in.
 if [[ "${VERIFY_SOURCE_DEFAULTS:-1}" == "1" ]]; then
   require NTFS3_FS
@@ -105,7 +116,7 @@ case "${FEATURE_DROIDSPACES:-0}" in
       require "$opt"
     done
     if [[ "$FEATURE_DROIDSPACES" == "extend" ]]; then
-      require BT_HCIVHCI
+      require_tristate BT_HCIVHCI
       require DRM_LINDROID_EVDI
     fi
     ;;

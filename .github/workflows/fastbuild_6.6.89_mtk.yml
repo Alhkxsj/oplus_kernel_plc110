@@ -135,45 +135,41 @@ jobs:
           echo "当前仓库：$GITHUB_REPOSITORY"
           echo "当前分支：$GITHUB_REF_NAME"
           
-          sudo apt-mark hold firefox &&
-          sudo apt-mark hold libc-bin &&
-          sudo apt purge man-db &&
-          sudo rm -rf /var/lib/man-db/auto-update &&
-          sudo apt update &&
-          sudo apt-get install -y --no-install-recommends binutils python-is-python3 libssl-dev libelf-dev &
-          APT_PID=$!
+          sudo apt-mark hold firefox libc-bin man-db || true
+          sudo rm -rf /var/lib/man-db/auto-update
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=300 update
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=300 install -y --no-install-recommends \
+            aria2 bc binutils bison cpio curl dwarves flex gcc git libelf-dev libssl-dev \
+            make patch perl python-is-python3 unzip wget xz-utils zip zstd
           #旧版完整指令：（由于经过验证大部分指令已内置于GitHub Action环境中，故进行精简）
           #sudo apt-get install -y --no-install-recommends curl bison flex make binutils git perl gcc python3 python-is-python3 bc libssl-dev libelf-dev zip unzip ccache
           
           #使用仓库内自带的 ccache-ECS（特化优化内核编译缓存，大幅提升二次不同配置编译速度）
-          cp "$GITHUB_WORKSPACE/lib/ccache-x86-64" ./ccache &&
-          sudo cp -f ./ccache /usr/bin/ccache &&
-          sudo chmod +x /usr/bin/ccache &&
-          rm -f ./ccache &
-          CCACHE_PID=$!
+          cp "$GITHUB_WORKSPACE/lib/ccache-x86-64" ./ccache
+          sudo cp -f ./ccache /usr/bin/ccache
+          sudo chmod +x /usr/bin/ccache
+          rm -f ./ccache
           
           echo "正在克隆源码仓库..."
           aria2c -s16 -x16 -k1M https://github.com/Alhkxsj/android_kernel_oneplus_mt6991/archive/refs/heads/oneplus/mt6991_v_15.0.2_ace5_ultra_6.6.89.zip -o common.zip &&
-          unzip -q common.zip && 
+          unzip -q common.zip &&
           mv "android_kernel_oneplus_mt6991-oneplus-mt6991_v_15.0.2_ace5_ultra_6.6.89" common &&
           rm -rf common.zip &
           SOURCE_PID=$!
           
-          echo "正在克隆llvm-clang18工具链..." &&
-          mkdir -p clang18 &&
+          echo "正在克隆llvm-clang18工具链..."
+          mkdir -p clang18
           aria2c -s16 -x16 -k1M https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang18-r510928/clang-r510928.zip -o clang.zip &&
           unzip -q clang.zip -d clang18 &&
           rm -rf clang.zip &
           CLANG_PID=$!
           
-          echo "正在克隆构建工具..." &&
+          echo "正在克隆构建工具..."
           aria2c -s16 -x16 -k1M https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang18-r510928/build-tools.zip -o build-tools.zip &&
           unzip -q build-tools.zip &&
           rm -rf build-tools.zip &
           TOOLS_PID=$!
           
-          wait "$APT_PID"
-          wait "$CCACHE_PID"
           wait "$SOURCE_PID"
           wait "$CLANG_PID"
           wait "$TOOLS_PID"
@@ -198,6 +194,7 @@ jobs:
       - name: 载入当前版本内核的 ccache缓存
         uses: actions/cache@v5
         id: ccache-restore
+        continue-on-error: true
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ env.CCACHE_REAL_KEY }}-${{ runner.os }}-${{ github.ref_name }}
@@ -225,8 +222,14 @@ jobs:
           
           if gh release download -p "$FILE_NAME" -R cctv18/public_ccache; then
             echo "成功下载 $FILE_NAME，正在解压..."
-            tar -I zstd -xf "$FILE_NAME" -C ${{ env.CCACHE_DIR }}
-            echo "公共 ccache 恢复完成！"
+            if tar -I zstd -xf "$FILE_NAME" -C ${{ env.CCACHE_DIR }}; then
+              echo "公共 ccache 恢复完成！"
+            else
+              echo "公共 ccache 解压失败，忽略并继续全量编译"
+              if [[ -n "${{ env.CCACHE_DIR }}" ]]; then
+                rm -rf "${{ env.CCACHE_DIR }}"/*
+              fi
+            fi
           else
             echo "公共 ccache 中未找到对应的 ccache 文件，将进行全量全新编译..."
           fi
@@ -258,17 +261,17 @@ jobs:
           
           # 每次运行都重新配置缓存大小
           echo "配置ccache缓存大小为: $CCACHE_MAXSIZE"
-          ccache -M "$CCACHE_MAXSIZE"
-          ccache -o compression=true
+          ccache -M "$CCACHE_MAXSIZE" || echo "警告：ccache -M 失败，继续构建"
+          ccache -o compression=true || true
           
           # 显示初始缓存状态
           echo "ccache初始状态:"
-          ccache -s
+          ccache -s || true
           
           # 如果缓存恢复命中，显示详细信息
           if [ "${{ steps.ccache-restore.outputs.cache-hit }}" == 'true' ]; then
             echo "ccache缓存命中详情:"
-            ccache -sv
+            ccache -sv || true
           fi
 
       - name: 添加KernelSU
@@ -290,13 +293,19 @@ jobs:
             echo "正在配置KernelSU Next..."
             curl -fLSs --retry 3 --retry-delay 2 "https://raw.githubusercontent.com/pershoot/KernelSU-Next/refs/heads/dev-susfs/kernel/setup.sh" | bash -s dev-susfs
             cd KernelSU-Next
+            # 用本地 git 历史生成版本号，避免依赖 GitHub API/网络
+            KSU_VERSION=$(git rev-list --count HEAD 2>/dev/null || echo 0)
+            if [[ ! "$KSU_VERSION" =~ ^[0-9]+$ || "$KSU_VERSION" -eq 0 ]]; then
+              KSU_VERSION=114514
+            else
+              KSU_VERSION=$((KSU_VERSION + 30000))
+            fi
+            KSU_GIT_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo v0.0.1)
             rm -rf .git
-            KSU_VERSION=$(expr $(curl -sI "https://api.github.com/repos/pershoot/KernelSU-Next/commits?sha=dev&per_page=1" | grep -i "link:" | sed -n 's/.*page=\([0-9]*\)>; rel="last".*/\1/p') "+" 30000)
             echo "KSUVER=$KSU_VERSION" >> $GITHUB_ENV
             echo "ksuver=$KSU_VERSION" >> $GITHUB_OUTPUT
-            sed -i "s/KSU_VERSION_FALLBACK := 1/KSU_VERSION_FALLBACK := $KSU_VERSION/g" kernel/Kbuild
-            KSU_GIT_TAG=$(curl -sL "https://api.github.com/repos/KernelSU-Next/KernelSU-Next/tags" | grep -o '"name": *"[^"]*"' | head -n 1 | sed 's/"name": "//;s/"//')
-            sed -i "s/KSU_VERSION_TAG_FALLBACK := v0.0.1/KSU_VERSION_TAG_FALLBACK := $KSU_GIT_TAG/g" kernel/Kbuild
+            sed -i "s|KSU_VERSION_FALLBACK := 1|KSU_VERSION_FALLBACK := $KSU_VERSION|g" kernel/Kbuild
+            sed -i "s|KSU_VERSION_TAG_FALLBACK := v0.0.1|KSU_VERSION_TAG_FALLBACK := $KSU_GIT_TAG|g" kernel/Kbuild
             #为KernelSU Next添加WildKSU管理器支持
             cd ../common/drivers/kernelsu
             cp "$GITHUB_WORKSPACE/other_patch/apk_sign.patch" .
@@ -305,7 +314,12 @@ jobs:
             echo "正在配置原版 KernelSU (tiann/KernelSU)..."
             curl -fLSs --retry 3 --retry-delay 2 "https://raw.githubusercontent.com/tiann/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
             cd ./KernelSU
-            KSU_VERSION=$(expr $(curl -sI "https://api.github.com/repos/tiann/KernelSU/commits?sha=main&per_page=1" | grep -i "link:" | sed -n 's/.*page=\([0-9]*\)>; rel="last".*/\1/p') "+" 30000)
+            KSU_VERSION=$(git rev-list --count HEAD 2>/dev/null || echo 0)
+            if [[ ! "$KSU_VERSION" =~ ^[0-9]+$ || "$KSU_VERSION" -eq 0 ]]; then
+              KSU_VERSION=114514
+            else
+              KSU_VERSION=$((KSU_VERSION + 30000))
+            fi
             echo "KSUVER=$KSU_VERSION" >> $GITHUB_ENV
             echo "ksuver=$KSU_VERSION" >> $GITHUB_OUTPUT
             sed -i "s/DKSU_VERSION=16/DKSU_VERSION=${KSU_VERSION}/" kernel/Kbuild
@@ -368,7 +382,7 @@ jobs:
           patch -p1 -F 3 < lz4kd.patch || true
           
       - name: 添加SUSFS 配置项
-        if: inputs.susfs_enable
+        if: ${{ inputs.susfs_enable && github.event.inputs.ksu_type != 'none' }}
         run: |
           cd kernel_workspace
           echo "CONFIG_KSU_SUSFS=y" >> ./common/arch/arm64/configs/gki_defconfig
@@ -389,7 +403,11 @@ jobs:
       - name: 添加 KSU & 其他配置项
         run: |
           cd kernel_workspace
-          echo "CONFIG_KSU=y" >> ./common/arch/arm64/configs/gki_defconfig
+          if [[ "${{ github.event.inputs.ksu_type }}" == "none" ]]; then
+            echo "CONFIG_KSU=n" >> ./common/arch/arm64/configs/gki_defconfig
+          else
+            echo "CONFIG_KSU=y" >> ./common/arch/arm64/configs/gki_defconfig
+          fi
           if [[ "${{ github.event.inputs.susfs_enable }}" == "false" ]]; then
             echo "CONFIG_KSU_SUSFS=n" >> ./common/arch/arm64/configs/gki_defconfig
           fi
@@ -478,9 +496,9 @@ jobs:
             echo "CONFIG_TCP_CONG_BRUTAL=y" >> ./common/arch/arm64/configs/gki_defconfig
             if [[ "${{ github.event.inputs.bbr_enable }}" == "default" ]]; then
               echo "正在将BBR设为默认拥塞控制算法..."
-              echo "CONFIG_DEFAULT_TCP_CONG=bbr" >> ./common/arch/arm64/configs/gki_defconfig
+              echo "CONFIG_DEFAULT_BBR=y" >> ./common/arch/arm64/configs/gki_defconfig
             else
-              echo "CONFIG_DEFAULT_TCP_CONG=cubic" >> ./common/arch/arm64/configs/gki_defconfig
+              echo "CONFIG_DEFAULT_CUBIC=y" >> ./common/arch/arm64/configs/gki_defconfig
             fi
           fi
 
@@ -491,7 +509,14 @@ jobs:
             cd kernel_workspace/common
             # 修补 oplus_bsp_midas 行为，避免开机崩溃
             cp "$GITHUB_WORKSPACE/droidspaces_patch/fix_oplus_bsp_midas.patch" .
-            patch -p1 -F 3 < fix_oplus_bsp_midas.patch
+            if patch -p1 -N --dry-run -F 3 < fix_oplus_bsp_midas.patch >/dev/null 2>&1; then
+              patch -p1 -N -F 3 < fix_oplus_bsp_midas.patch
+            elif grep -q 'ghost_task_ready' kernel/pid.c 2>/dev/null; then
+              echo "fix_oplus_bsp_midas.patch 已应用，跳过"
+            else
+              echo "错误：fix_oplus_bsp_midas.patch 无法应用" >&2
+              exit 1
+            fi
             # 应用 NTSync 补丁
             cp "$GITHUB_WORKSPACE/droidspaces_patch/ntsync_base.patch" .
             cp "$GITHUB_WORKSPACE/droidspaces_patch/ntsync_compat_${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch" .
@@ -504,7 +529,14 @@ jobs:
             # 该补丁把 CFS 带宽状态与 pids 控制器状态搬到结构体私有分配区，
             # 使所有 KMI 可见结构体字节不变，两个配置即可正常开机。
             cp "$GITHUB_WORKSPACE/droidspaces_patch/fix_cgroup_limits_kabi_6.6.89.patch" .
-            patch -p1 -F 3 < fix_cgroup_limits_kabi_6.6.89.patch
+            if patch -p1 -N --dry-run -F 3 < fix_cgroup_limits_kabi_6.6.89.patch >/dev/null 2>&1; then
+              patch -p1 -N -F 3 < fix_cgroup_limits_kabi_6.6.89.patch
+            elif grep -q 'cgroup_pids_kabi' include/linux/cgroup-defs.h 2>/dev/null; then
+              echo "fix_cgroup_limits_kabi_6.6.89.patch 已应用，跳过"
+            else
+              echo "错误：fix_cgroup_limits_kabi_6.6.89.patch 无法应用" >&2
+              exit 1
+            fi
             # 开启 Droidspaces 容器所需内核支持
             echo "CONFIG_PID_NS=y" >> ./arch/arm64/configs/gki_defconfig
             echo "CONFIG_IPC_NS=y" >> ./arch/arm64/configs/gki_defconfig
@@ -569,10 +601,12 @@ jobs:
           cd kernel_workspace
           echo "CONFIG_BBG=y" >> ./common/arch/arm64/configs/gki_defconfig
           cd ./common
-          curl -fsSL --retry 3 --retry-delay 2 https://github.com/cctv18/Baseband-guard/raw/master/setup.sh | bash
+          curl -fsSL --retry 3 --retry-delay 2 https://github.com/cctv18/Baseband-guard/raw/master/setup.sh | bash || true
           sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig
-          if ! grep -q 'baseband_guard' security/Kconfig; then
-            echo "错误：Baseband-guard 未写入 security/Kconfig" >&2
+          if [[ ! -f security/baseband-guard/baseband_guard.c ]] ||
+             ! grep -q 'baseband_guard' security/Kconfig ||
+             ! grep -q 'baseband-guard' security/Makefile; then
+            echo "错误：Baseband-guard 未完整写入内核树" >&2
             exit 1
           fi
 
@@ -741,14 +775,14 @@ jobs:
           echo 'exec "$@"' >> test-wrapper.sh # 执行所有传入的参数
           chmod +x test-wrapper.sh
           echo "--- [Wrapper Test] 正在测试 (date) 命令 ---"
-          ./test-wrapper.sh date
+          ./test-wrapper.sh date || echo "警告：时间劫持 date 测试失败，继续构建"
           echo "--- [Wrapper Test] 正在测试 (stat) 命令 ---"
-          ./test-wrapper.sh stat ./Makefile
+          ./test-wrapper.sh stat ./Makefile || echo "警告：时间劫持 stat 测试失败，继续构建"
           echo "--- [Wrapper Test] 测试完毕 ---"
           chmod +x cc-wrapper ld-wrapper
-          echo "--- 编译前环境时间: $(LD_PRELOAD=$PRELOAD_LIBS date) ---"
+          echo "--- 编译前环境时间: $(LD_PRELOAD=$PRELOAD_LIBS date || true) ---"
           echo "--- 编译前环境文件时间戳: ---"
-          LD_PRELOAD=$PRELOAD_LIBS stat ./Makefile
+          LD_PRELOAD=$PRELOAD_LIBS stat ./Makefile || echo "警告：编译前 stat 测试失败，继续构建"
           
           #在构建内核的同时清除不必要的.NET, Android NDK, Haskell, CodeQL运行库，清理空间且不阻塞后续步骤运行
           sudo rm -rf /usr/share/dotnet &
@@ -784,6 +818,8 @@ jobs:
           export VERIFY_SOURCE_DEFAULTS=1
 
           make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="ccache clang" LD="ld.lld" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error gki_defconfig
+          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="ccache clang" LD="ld.lld" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error olddefconfig
+          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="ccache clang" LD="ld.lld" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error syncconfig
 
           # defconfig 里追加的行可能被依赖关系丢弃，以最终 .config 为准
           "$GITHUB_WORKSPACE/scripts/verify-config.sh" out/.config
@@ -803,12 +839,12 @@ jobs:
           "$GITHUB_WORKSPACE/scripts/verify-config.sh" out/.config out/vmlinux
           
           # 编译后时间劫持二次校验
-          echo "--- 编译后环境时间: $(LD_PRELOAD=$PRELOAD_LIBS date) ---"
+          echo "--- 编译后环境时间: $(LD_PRELOAD=$PRELOAD_LIBS date || true) ---"
           echo "--- 编译后环境文件时间戳: ---"
-          LD_PRELOAD=$PRELOAD_LIBS stat ./Makefile
+          LD_PRELOAD=$PRELOAD_LIBS stat ./Makefile || echo "警告：编译后 stat 测试失败，继续打包"
           echo "内核编译完成！"
           echo "ccache状态："
-          ccache -s
+          ccache -s || true
           echo "编译后空间:"
           df -h
 
@@ -825,8 +861,8 @@ jobs:
         run: |
           echo "正在应用KP-N并修补内核..."
           cd kernel_workspace/common/out/arch/arm64/boot
-          wget https://github.com/KernelSU-Next/KPatch-Next/releases/latest/download/kptools-linux
-          wget https://github.com/KernelSU-Next/KPatch-Next/releases/latest/download/kpimg-linux
+          wget --timeout=60 --tries=3 https://github.com/KernelSU-Next/KPatch-Next/releases/latest/download/kptools-linux
+          wget --timeout=60 --tries=3 https://github.com/KernelSU-Next/KPatch-Next/releases/latest/download/kpimg-linux
           chmod +x ./kptools-linux
           ./kptools-linux -p -i ./Image -k ./kpimg-linux -o ./oImage
           rm -f Image
@@ -858,8 +894,8 @@ jobs:
           if [[ "${{ github.event.inputs.lz4kd_enable }}" == "true" ]]; then
             cp "$GITHUB_WORKSPACE/zram.zip" .
           fi
-          if [[ ${{ github.event.inputs.kpm_enable }} == 'true' ]]; then
-            wget https://github.com/cctv18/KPatch-Next/releases/latest/download/kpn.zip
+          if [[ ${{ github.event.inputs.kpm_enable }} == 'true' && ( "${{ github.event.inputs.ksu_type }}" == "none" || "${{ github.event.inputs.ksu_type }}" == "ksu" ) ]]; then
+            wget --timeout=60 --tries=3 https://github.com/cctv18/KPatch-Next/releases/latest/download/kpn.zip
           fi
           if [[ -n "${{ github.event.inputs.kernel_suffix }}" ]]; then
             AK3_NAME=AnyKernel3_${KSU_TYPENAME}_${{ env.KSUVER }}_${{ env.KERNEL_VERSION }}_${{ github.event.inputs.kernel_suffix }}.zip

@@ -118,27 +118,46 @@ SU() {
     fi
 }
 
-SU apt-mark hold firefox libc-bin man-db
+# Apply a fail-fast patch, but tolerate the case where the kernel source
+# already contains the same change (marker present).
+apply_patch_or_skip() {
+    local patch_file=$1 marker_file=$2 marker=$3
+    if patch -p1 -N --dry-run -F 3 < "$patch_file" >/dev/null 2>&1; then
+        patch -p1 -N -F 3 < "$patch_file"
+    elif grep -q "$marker" "$marker_file" 2>/dev/null; then
+        echo ">>> $(basename "$patch_file") 已应用，跳过"
+    else
+        echo ">>> 错误：$(basename "$patch_file") 无法应用，且未检测到已应用标记" >&2
+        patch -p1 -N --dry-run -F 3 < "$patch_file" >&2 || true
+        exit 1
+    fi
+}
+
+SU apt-mark hold firefox libc-bin man-db || true
 SU rm -rf /var/lib/man-db/auto-update
 SU apt-get update
-SU apt-get install --no-install-recommends -y curl bison flex clang binutils dwarves git lld pahole zip perl make gcc python3 python-is-python3 bc libssl-dev libelf-dev cpio xz-utils tar unzip
-SU rm -rf ./llvm.sh && wget https://apt.llvm.org/llvm.sh && chmod +x llvm.sh
+SU apt-get install --no-install-recommends -y curl wget patch bison flex clang binutils dwarves git lld pahole zip perl make gcc python3 python-is-python3 bc libssl-dev libelf-dev cpio xz-utils tar unzip
+SU rm -rf ./llvm.sh && wget --timeout=60 --tries=3 https://apt.llvm.org/llvm.sh && chmod +x llvm.sh
 SU ./llvm.sh 18 all
 
 # ===== 本地 ccache =====
 case "$(uname -m)" in
-  x86_64) CCACHE_BIN="$SCRIPT_DIR/lib/ccache-x86-64" ;;
+  x86_64|amd64) CCACHE_BIN="$SCRIPT_DIR/lib/ccache-x86-64" ;;
   aarch64|arm64) CCACHE_BIN="$SCRIPT_DIR/lib/ccache-arm64" ;;
   *) CCACHE_BIN="" ;;
 esac
 if [[ -n "$CCACHE_BIN" && -x "$CCACHE_BIN" ]]; then
-  mkdir -p "$WORKDIR/ccache-bin"
-  ln -sf "$CCACHE_BIN" "$WORKDIR/ccache-bin/clang"
-  export PATH="$WORKDIR/ccache-bin:$PATH"
-  export CCACHE_DIR="$WORKDIR/.ccache"
-  export CCACHE_MAXSIZE=5G
-  "$CCACHE_BIN" -M 5G >/dev/null 2>&1 || true
-  echo ">>> 使用本地 ccache: $CCACHE_BIN"
+  if "$CCACHE_BIN" --version >/dev/null 2>&1; then
+    mkdir -p "$WORKDIR/ccache-bin"
+    ln -sf "$CCACHE_BIN" "$WORKDIR/ccache-bin/clang"
+    export PATH="$WORKDIR/ccache-bin:$PATH"
+    export CCACHE_DIR="$WORKDIR/.ccache"
+    export CCACHE_MAXSIZE=5G
+    "$CCACHE_BIN" -M 5G >/dev/null 2>&1 || true
+    echo ">>> 使用本地 ccache: $CCACHE_BIN"
+  else
+    echo ">>> 本地 ccache 二进制无法运行，跳过 ccache（不影响构建）"
+  fi
 fi
 
 # ===== 初始化仓库 =====
@@ -155,7 +174,7 @@ rm common/android/abi_gki_protected_exports_* || true
 
 # 当前源码的 setlocalversion 末行直接拼接 KERNELVERSION/config_localversion，
 # 不再使用 $res 变量；版本后缀只通过 CONFIG_LOCALVERSION 注入。
-sudo sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-'${CUSTOM_SUFFIX}'"/' ./common/arch/arm64/configs/gki_defconfig
+SU sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-'${CUSTOM_SUFFIX}'"/' ./common/arch/arm64/configs/gki_defconfig
 sed -i 's/${scm_version}//' ./common/scripts/setlocalversion
 echo "CONFIG_LOCALVERSION_AUTO=n" >> ./common/arch/arm64/configs/gki_defconfig
 
@@ -168,11 +187,16 @@ elif [[ "$KSU_BRANCH" == "n" || "$KSU_BRANCH" == "N" ]]; then
   echo ">>> 拉取 KernelSU Next 并设置版本..."
   curl -fLSs --retry 3 --retry-delay 2 "https://raw.githubusercontent.com/pershoot/KernelSU-Next/refs/heads/dev-susfs/kernel/setup.sh" | bash -s dev-susfs
   cd KernelSU-Next
+  KSU_VERSION=$(git rev-list --count HEAD 2>/dev/null || echo 0)
+  if [[ ! "$KSU_VERSION" =~ ^[0-9]+$ || "$KSU_VERSION" -eq 0 ]]; then
+    KSU_VERSION=114514
+  else
+    KSU_VERSION=$((KSU_VERSION + 30000))
+  fi
+  KSU_GIT_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo v0.0.1)
   rm -rf .git
-  KSU_VERSION=$(expr $(curl -sI "https://api.github.com/repos/pershoot/KernelSU-Next/commits?sha=dev&per_page=1" | grep -i "link:" | sed -n 's/.*page=\([0-9]*\)>; rel="last".*/\1/p') "+" 30000)
-  sed -i "s/KSU_VERSION_FALLBACK := 1/KSU_VERSION_FALLBACK := $KSU_VERSION/g" kernel/Kbuild
-  KSU_GIT_TAG=$(curl -sL "https://api.github.com/repos/KernelSU-Next/KernelSU-Next/tags" | grep -o '"name": *"[^"]*"' | head -n 1 | sed 's/"name": "//;s/"//')
-  sed -i "s/KSU_VERSION_TAG_FALLBACK := v0.0.1/KSU_VERSION_TAG_FALLBACK := $KSU_GIT_TAG/g" kernel/Kbuild
+  sed -i "s|KSU_VERSION_FALLBACK := 1|KSU_VERSION_FALLBACK := $KSU_VERSION|g" kernel/Kbuild
+  sed -i "s|KSU_VERSION_TAG_FALLBACK := v0.0.1|KSU_VERSION_TAG_FALLBACK := $KSU_GIT_TAG|g" kernel/Kbuild
   #为KernelSU Next添加WildKSU管理器支持
   cd ../common/drivers/kernelsu
   cp "$SCRIPT_DIR/other_patch/apk_sign.patch" .
@@ -181,7 +205,12 @@ elif [[ "$KSU_BRANCH" == "k" || "$KSU_BRANCH" == "K" ]]; then
   echo "正在配置原版 KernelSU (tiann/KernelSU)..."
   curl -fLSs --retry 3 --retry-delay 2 "https://raw.githubusercontent.com/tiann/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
   cd ./KernelSU
-  KSU_VERSION=$(expr $(curl -sI "https://api.github.com/repos/tiann/KernelSU/commits?sha=main&per_page=1" | grep -i "link:" | sed -n 's/.*page=\([0-9]*\)>; rel="last".*/\1/p') "+" 30000)
+  KSU_VERSION=$(git rev-list --count HEAD 2>/dev/null || echo 0)
+  if [[ ! "$KSU_VERSION" =~ ^[0-9]+$ || "$KSU_VERSION" -eq 0 ]]; then
+    KSU_VERSION=114514
+  else
+    KSU_VERSION=$((KSU_VERSION + 30000))
+  fi
   sed -i "s/DKSU_VERSION=16/DKSU_VERSION=${KSU_VERSION}/" kernel/Kbuild
 else
   echo "已选择无内置KernelSU模式，跳过配置..."
@@ -190,7 +219,7 @@ fi
 # ===== 克隆补丁仓库&应用 SUSFS 补丁 =====
 cd "$WORKDIR/kernel_workspace"
 echo ">>> 应用 SUSFS&hook 补丁..."
-if [[ "$APPLY_SUSFS" == [yY] ]]; then
+if [[ "$APPLY_SUSFS" == [yY] && "$FEATURE_KSU" == "1" ]]; then
   echo ">>> 克隆补丁仓库..."
   git clone --depth=1 https://github.com/cctv18/susfs4oki.git susfs4ksu -b oki-android15-6.6
   cp "$SCRIPT_DIR/other_patch/69_hide_stuff.patch" ./common/69_hide_stuff.patch
@@ -251,8 +280,12 @@ echo ">>> 添加 defconfig 配置项..."
 DEFCONFIG_FILE=./common/arch/arm64/configs/gki_defconfig
 
 # 写入通用 SUSFS/KSU 配置
-echo "CONFIG_KSU=y" >> "$DEFCONFIG_FILE"
-if [[ "$APPLY_SUSFS" == [yY] ]]; then
+if [[ "$FEATURE_KSU" == "1" ]]; then
+  echo "CONFIG_KSU=y" >> "$DEFCONFIG_FILE"
+else
+  echo "CONFIG_KSU=n" >> "$DEFCONFIG_FILE"
+fi
+if [[ "$APPLY_SUSFS" == [yY] && "$FEATURE_KSU" == "1" ]]; then
   echo "CONFIG_KSU_SUSFS=y" >> "$DEFCONFIG_FILE"
   echo "CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT=y" >> "$DEFCONFIG_FILE"
   echo "CONFIG_KSU_SUSFS_SUS_PATH=y" >> "$DEFCONFIG_FILE"
@@ -335,9 +368,9 @@ if [[ "$APPLY_BBR" == "y" || "$APPLY_BBR" == "Y" || "$APPLY_BBR" == "d" || "$APP
   echo "CONFIG_TCP_CONG_HTCP=y" >> "$DEFCONFIG_FILE"
   echo "CONFIG_TCP_CONG_BRUTAL=y" >> "$DEFCONFIG_FILE"
   if [[ "$APPLY_BBR" == "d" || "$APPLY_BBR" == "D" ]]; then
-    echo "CONFIG_DEFAULT_TCP_CONG=bbr" >> "$DEFCONFIG_FILE"
+    echo "CONFIG_DEFAULT_BBR=y" >> "$DEFCONFIG_FILE"
   else
-    echo "CONFIG_DEFAULT_TCP_CONG=cubic" >> "$DEFCONFIG_FILE"
+    echo "CONFIG_DEFAULT_CUBIC=y" >> "$DEFCONFIG_FILE"
   fi
 fi
 
@@ -375,7 +408,7 @@ if [[ "$APPLY_DROIDSPACES" == [sSeE] ]]; then
   # USER_NS 下命名空间内进程 find_task_by_vpid 返回 NULL，oplus_bsp_midas
   # 未判空直接解引用。此补丁返回 ghost task 兜底，是 USER_NS 能开机的前提
   cp "$SCRIPT_DIR/droidspaces_patch/fix_oplus_bsp_midas.patch" .
-  patch -p1 -F 3 < fix_oplus_bsp_midas.patch
+  apply_patch_or_skip fix_oplus_bsp_midas.patch kernel/pid.c ghost_task_ready
   # 应用 NTSync 补丁
   cp "$SCRIPT_DIR/droidspaces_patch/ntsync_base.patch" .
   cp "$SCRIPT_DIR/droidspaces_patch/ntsync_compat_android15-6.6.patch" .
@@ -388,7 +421,7 @@ if [[ "$APPLY_DROIDSPACES" == [sSeE] ]]; then
   # 该补丁把 CFS 带宽状态与 pids 控制器状态搬到结构体私有分配区，
   # 使所有 KMI 可见结构体字节不变，两个配置即可正常开机。
   cp "$SCRIPT_DIR/droidspaces_patch/fix_cgroup_limits_kabi_6.6.89.patch" .
-  patch -p1 -F 3 < fix_cgroup_limits_kabi_6.6.89.patch
+  apply_patch_or_skip fix_cgroup_limits_kabi_6.6.89.patch include/linux/cgroup-defs.h cgroup_pids_kabi
   cd ..
   if [[ "$APPLY_DROIDSPACES" == [eE] ]]; then
     echo "正在启用容器环境扩展支持..."
@@ -423,10 +456,12 @@ if [[ "$APPLY_BBG" == "y" || "$APPLY_BBG" == "Y" ]]; then
   echo ">>> 正在启用内核级基带保护..."
   echo "CONFIG_BBG=y" >> "$DEFCONFIG_FILE"
   cd ./common
-  curl -fsSL --retry 3 --retry-delay 2 https://github.com/cctv18/Baseband-guard/raw/master/setup.sh | bash
+  curl -fsSL --retry 3 --retry-delay 2 https://github.com/cctv18/Baseband-guard/raw/master/setup.sh | bash || true
   sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig
-  if ! grep -q 'baseband_guard' security/Kconfig; then
-    echo ">>> 错误：Baseband-guard 未写入 security/Kconfig，构建中止" >&2
+  if [[ ! -f security/baseband-guard/baseband_guard.c ]] ||
+     ! grep -q 'baseband_guard' security/Kconfig ||
+     ! grep -q 'baseband-guard' security/Makefile; then
+    echo ">>> 错误：Baseband-guard 未完整写入内核树，构建中止" >&2
     exit 1
   fi
   cd ..
@@ -486,9 +521,9 @@ if [[ -n "$SPOOF_VERSION" ]]; then
   echo "    localversion=$RELEASE_SUFFIX"
 
   if [[ -n "$RELEASE_SUFFIX" ]]; then
-    sudo sed -i "s|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION=\"-${RELEASE_SUFFIX}\"|" ./common/arch/arm64/configs/gki_defconfig
+    SU sed -i "s|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION=\"-${RELEASE_SUFFIX}\"|" ./common/arch/arm64/configs/gki_defconfig
   else
-    sudo sed -i 's|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION=""|' ./common/arch/arm64/configs/gki_defconfig
+    SU sed -i 's|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION=""|' ./common/arch/arm64/configs/gki_defconfig
   fi
   echo "CONFIG_LOCALVERSION_AUTO=n" >> ./common/arch/arm64/configs/gki_defconfig
   sed -i 's/${scm_version}//' ./common/scripts/setlocalversion
@@ -516,6 +551,8 @@ echo ">>> 开始编译内核..."
 cd common
 BUILD_ARGS="LLVM=-18 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnuabeihf- CC=clang LD=ld.lld HOSTCC=clang HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error"
 make -j$(nproc --all) $BUILD_ARGS gki_defconfig
+make -j$(nproc --all) $BUILD_ARGS olddefconfig
+make -j$(nproc --all) $BUILD_ARGS syncconfig
 
 # ===== 校验关键配置是否真的落进最终 .config =====
 # defconfig 里追加的行可能被依赖关系丢弃，必须以最终 .config 为准
@@ -542,8 +579,8 @@ OUT_DIR="$WORKDIR/kernel_workspace/common/out/arch/arm64/boot"
 if [[ "$USE_PATCH_LINUX" == [yY] && ( "$KSU_BRANCH" == [kK] || "$KSU_BRANCH" == [lL] ) ]]; then
   echo ">>> 使用 kptools-linux 工具处理输出..."
   cd "$OUT_DIR"
-  wget https://github.com/KernelSU-Next/KPatch-Next/releases/latest/download/kptools-linux
-  wget https://github.com/KernelSU-Next/KPatch-Next/releases/latest/download/kpimg-linux
+  wget --timeout=60 --tries=3 https://github.com/KernelSU-Next/KPatch-Next/releases/latest/download/kptools-linux
+  wget --timeout=60 --tries=3 https://github.com/KernelSU-Next/KPatch-Next/releases/latest/download/kpimg-linux
   chmod +x ./kptools-linux
   ./kptools-linux -p -i ./Image -k ./kpimg-linux -o ./oImage
   rm -f Image
@@ -570,14 +607,14 @@ if [[ "$APPLY_LZ4KD" == "y" || "$APPLY_LZ4KD" == "Y" ]]; then
   cp "$SCRIPT_DIR/zram.zip" .
 fi
 
-if [[ "$USE_PATCH_LINUX" == [yY] ]]; then
-  wget https://github.com/cctv18/KPatch-Next/releases/latest/download/kpn.zip
+if [[ "$USE_PATCH_LINUX" == [yY] && ( "$KSU_BRANCH" == [kK] || "$KSU_BRANCH" == [lL] ) ]]; then
+  wget --timeout=60 --tries=3 https://github.com/cctv18/KPatch-Next/releases/latest/download/kpn.zip
 fi
 
 # ===== 生成 ZIP 文件名 =====
 ZIP_NAME="Anykernel3-${MANIFEST}"
 
-if [[ "$APPLY_SUSFS" == "y" || "$APPLY_SUSFS" == "Y" ]]; then
+if [[ "$APPLY_SUSFS" == "y" || "$APPLY_SUSFS" == "Y" ]] && [[ "$FEATURE_KSU" == "1" ]]; then
   ZIP_NAME="${ZIP_NAME}-susfs"
 fi
 if [[ "$APPLY_LZ4KD" == "y" || "$APPLY_LZ4KD" == "Y" ]]; then
@@ -586,10 +623,10 @@ fi
 if [[ "$APPLY_LZ4" == "y" || "$APPLY_LZ4" == "Y" ]]; then
   ZIP_NAME="${ZIP_NAME}-lz4-zstd"
 fi
-if [[ "$USE_PATCH_LINUX" == [yY] ]]; then
+if [[ "$USE_PATCH_LINUX" == [yY] && ( "$KSU_BRANCH" == [kK] || "$KSU_BRANCH" == [lL] ) ]]; then
   ZIP_NAME="${ZIP_NAME}-kpm"
 fi
-if [[ "$APPLY_BBR" == "y" || "$APPLY_BBR" == "Y" ]]; then
+if [[ "$APPLY_BBR" == "y" || "$APPLY_BBR" == "Y" || "$APPLY_BBR" == "d" || "$APPLY_BBR" == "D" ]]; then
   ZIP_NAME="${ZIP_NAME}-bbr"
 fi
 if [[ "$APPLY_DROIDSPACES" == [sSeE] ]]; then
@@ -609,6 +646,7 @@ ZIP_NAME="${ZIP_NAME}-v$(date +%Y%m%d).zip"
 
 # ===== 打包 ZIP 文件，包括 zram.zip（如果存在） =====
 echo ">>> 打包文件: $ZIP_NAME"
+rm -f "../$ZIP_NAME"
 zip -r "../$ZIP_NAME" ./*
 
 # AK3 zip 注释

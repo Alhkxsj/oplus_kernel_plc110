@@ -72,6 +72,8 @@ hmbird 6 项：
 
 - 按 `FEATURE_*` 开关检查最终 `.config`：KSU、SUSFS、LZ4KD、BBR、better-net、Droidspaces、ADIOS、Re-Kernel、BBG 等；
 - 固定检查 `CONFIG_NTFS3_FS=y`、`CONFIG_ZRAM=y`；
+- BBR 默认项必须通过 `CONFIG_DEFAULT_BBR=y` 选择（`DEFAULT_TCP_CONG` 是 choice 派生字符串，直接赋值无效）；
+- Droidspaces `extend` 的 `BT_HCIVHCI` 在 `CONFIG_BT=m` 下会解析为 `m`，校验按 `y|m` 接受；
 - Droidspaces 构建额外用 `pahole` 校验 `task_group` / `css_set` / `cfs_rq` / `cgroup` / `cgroup_root` 的大小，防止 KMI 变化导致 vendor 模块加载失败；
 - 任何被请求但没真正落进 `.config` 的功能都会中止构建，避免产出名不副实的刷机包。
 
