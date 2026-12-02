@@ -15,6 +15,10 @@ if [[ ! "$CUSTOM_SUFFIX" =~ ^[A-Za-z0-9._+-]+$ ]]; then
   echo "错误：内核后缀只能包含字母、数字、点、下划线、加号、减号" >&2
   exit 1
 fi
+if [[ ${#CUSTOM_SUFFIX} -gt 56 ]]; then
+  echo "错误：内核后缀过长（${#CUSTOM_SUFFIX}），UTS_RELEASE 最大 64 字符" >&2
+  exit 1
+fi
 read -p "是否启用susfs？(y/n，默认：y): " APPLY_SUSFS
 APPLY_SUSFS=${APPLY_SUSFS:-y}
 read -p "是否启用 KPM？(y-启用 KpatchNext独立kpm实现, n-关闭kpm，默认：n): " USE_PATCH_LINUX
@@ -495,6 +499,10 @@ if [[ -n "$SPOOF_VERSION" ]]; then
   fi
   if [[ ! "$RELEASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9._+-]+)?$ ]]; then
     echo ">>> 错误：release 含非法字符: $RELEASE" >&2
+    exit 1
+  fi
+  if [[ ${#RELEASE} -gt 64 ]]; then
+    echo ">>> 错误：release 过长（${#RELEASE}），UTS_RELEASE 最大 64 字符" >&2
     exit 1
   fi
   if [[ ! "$BUILD_VERSION" =~ ^[0-9]+$ ]]; then
