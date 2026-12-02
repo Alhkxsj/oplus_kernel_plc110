@@ -500,6 +500,10 @@ jobs:
             else
               echo "CONFIG_DEFAULT_CUBIC=y" >> ./common/arch/arm64/configs/gki_defconfig
             fi
+          else
+            # 源码 gki_defconfig 默认已开 BBR；显式关闭以匹配“禁用”选项
+            echo "CONFIG_TCP_CONG_BBR=n" >> ./common/arch/arm64/configs/gki_defconfig
+            echo "CONFIG_DEFAULT_CUBIC=y" >> ./common/arch/arm64/configs/gki_defconfig
           fi
 
       - name: 启用 Droidspaces 容器支持

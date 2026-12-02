@@ -372,6 +372,10 @@ if [[ "$APPLY_BBR" == "y" || "$APPLY_BBR" == "Y" || "$APPLY_BBR" == "d" || "$APP
   else
     echo "CONFIG_DEFAULT_CUBIC=y" >> "$DEFCONFIG_FILE"
   fi
+else
+  # 源码 gki_defconfig 默认已开 BBR；显式关闭以匹配“禁用”选项
+  echo "CONFIG_TCP_CONG_BBR=n" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_DEFAULT_CUBIC=y" >> "$DEFCONFIG_FILE"
 fi
 
 # ===== 启用 Droidspaces 容器支持 =====
