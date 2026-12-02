@@ -339,7 +339,7 @@ jobs:
             cp ./susfs4ksu/kernel_patches/fs/* ./common/fs/
             cp ./susfs4ksu/kernel_patches/include/linux/* ./common/include/linux/
             cd ./common
-            patch -p1 -F 3 < 50_add_susfs_in_gki-${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch || true
+            patch -p1 -N -F 3 < 50_add_susfs_in_gki-${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch || true
             patch -p1 -N -F 3 < 69_hide_stuff.patch || true
             cd ..
           else
@@ -349,7 +349,7 @@ jobs:
             echo "正在为原版 KernelSU (tiann/KernelSU)添加补丁..."
             cp ./susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch ./KernelSU/
             cd ./KernelSU
-            patch -p1 -F 3 < 10_enable_susfs_for_ksu.patch || true
+            patch -p1 -N -F 3 < 10_enable_susfs_for_ksu.patch || true
           fi
           
       - name: 应用lz4 1.10.0 & zstd 1.5.7补丁
@@ -364,7 +364,7 @@ jobs:
           cd ./common
           git apply -p1 < 001-lz4.patch || true
           git apply -p1 < 001-lz4-clearMake.patch || true
-          patch -p1 -F 3 < 002-zstd.patch || true
+          patch -p1 -N -F 3 < 002-zstd.patch || true
 
       - name: 应用 lz4kd 补丁
         if: inputs.lz4kd_enable
@@ -379,7 +379,7 @@ jobs:
           cp -r ../SukiSU_patch/other/zram/lz4k/lib/* ./lib
           cp -r ../SukiSU_patch/other/zram/lz4k/crypto/* ./crypto
           cp ../SukiSU_patch/other/zram/zram_patch/${{ env.KERNEL_VERSION }}/lz4kd.patch ./
-          patch -p1 -F 3 < lz4kd.patch || true
+          patch -p1 -N -F 3 < lz4kd.patch || true
           
       - name: 添加SUSFS 配置项
         if: ${{ inputs.susfs_enable && github.event.inputs.ksu_type != 'none' }}
@@ -424,7 +424,9 @@ jobs:
           # 开启O2编译优化配置
           echo "CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y" >> ./common/arch/arm64/configs/gki_defconfig
           #禁用 defconfig 检查
-          sed -i 's/check_defconfig//' ./common/build.config.gki
+          if [[ -f ./common/build.config.gki ]]; then
+            sed -i 's/check_defconfig//' ./common/build.config.gki
+          fi
           #跳过将uapi标准头安装到 usr/include 目录的不必要操作，节省编译时间
           echo "CONFIG_HEADERS_INSTALL=n" >> ./common/arch/arm64/configs/gki_defconfig
 
@@ -460,13 +462,13 @@ jobs:
           #由于部分机型的vintf兼容性检测规则，在开启CONFIG_IP6_NF_NAT后开机会出现"您的设备内部出现了问题。请联系您的设备制造商了解详情。"的提示，故添加一个配置修复补丁，在编译内核时隐藏CONFIG_IP6_NF_NAT=y但不影响对应功能编译
           cd common
           cp "$GITHUB_WORKSPACE/other_patch/config.patch" .
-          patch -p1 -F 3 < config.patch || true
+          patch -p1 -N -F 3 < config.patch || true
 
       - name: 添加 BBR 等一系列拥塞控制算法
         run: |
+          cd kernel_workspace
           if [[ "${{ github.event.inputs.bbr_enable }}" != "false" ]]; then
             echo "正在添加BBR等拥塞控制算法..."
-            cd kernel_workspace
             #开启TCP拥塞控制算法控制器（必需）
             echo "CONFIG_TCP_CONG_ADVANCED=y" >> ./common/arch/arm64/configs/gki_defconfig
             ################################################################################################################################
@@ -524,8 +526,8 @@ jobs:
             # 应用 NTSync 补丁
             cp "$GITHUB_WORKSPACE/droidspaces_patch/ntsync_base.patch" .
             cp "$GITHUB_WORKSPACE/droidspaces_patch/ntsync_compat_${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch" .
-            patch -p1 -F 3 < ntsync_base.patch || true
-            patch -p1 -F 3 < ntsync_compat_${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch || true
+            patch -p1 -N -F 3 < ntsync_base.patch || true
+            patch -p1 -N -F 3 < ntsync_compat_${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch || true
             # cgroup CPU/PID 限制 KABI 补丁
             # 本机 KMI 冻结时 CONFIG_CFS_BANDWIDTH=n CONFIG_CGROUP_PIDS=n，
             # 直接开这两项会让 task_group 512->768 字节、css_set 424->448 字节，
@@ -535,7 +537,7 @@ jobs:
             cp "$GITHUB_WORKSPACE/droidspaces_patch/fix_cgroup_limits_kabi_6.6.89.patch" .
             if patch -p1 -N --dry-run -F 3 < fix_cgroup_limits_kabi_6.6.89.patch >/dev/null 2>&1; then
               patch -p1 -N -F 3 < fix_cgroup_limits_kabi_6.6.89.patch
-            elif grep -q 'cgroup_pids_kabi' include/linux/cgroup-defs.h 2>/dev/null; then
+            elif grep -q 'cgroup_pids_kabi' kernel/cgroup/cgroup-internal.h 2>/dev/null; then
               echo "fix_cgroup_limits_kabi_6.6.89.patch 已应用，跳过"
             else
               echo "错误：fix_cgroup_limits_kabi_6.6.89.patch 无法应用" >&2
@@ -578,7 +580,7 @@ jobs:
               echo "CONFIG_STATIC_USERMODEHELPER=n" >> ./arch/arm64/configs/gki_defconfig
               # 添加 Lindroid EVDI DRM 驱动
               cp "$GITHUB_WORKSPACE/droidspaces_patch/evdi_drm.patch" .
-              patch -p1 -F 3 < evdi_drm.patch || true
+              patch -p1 -N -F 3 < evdi_drm.patch || true
               echo "CONFIG_DRM_LINDROID_EVDI=y" >> ./arch/arm64/configs/gki_defconfig
             fi
           fi
@@ -630,7 +632,7 @@ jobs:
             exit 1
           fi
           echo "当前内核版本后缀：$KERNEL_SUFFIX"
-          sudo sed -i "s/-4k/-${KERNEL_SUFFIX}/g" ./common/arch/arm64/configs/gki_defconfig
+          sudo sed -i "s|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION=\"-${KERNEL_SUFFIX}\"|" ./common/arch/arm64/configs/gki_defconfig
           sed -i 's/${scm_version}//' ./common/scripts/setlocalversion
           echo "CONFIG_LOCALVERSION_AUTO=n" >> ./common/arch/arm64/configs/gki_defconfig
 

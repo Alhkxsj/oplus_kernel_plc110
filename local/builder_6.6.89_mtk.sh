@@ -227,8 +227,8 @@ if [[ "$APPLY_SUSFS" == [yY] && "$FEATURE_KSU" == "1" ]]; then
   cp ./susfs4ksu/kernel_patches/fs/* ./common/fs/
   cp ./susfs4ksu/kernel_patches/include/linux/* ./common/include/linux/
   cd ./common
-  patch -p1 -F 3 < 50_add_susfs_in_gki-android15-6.6.patch || true
-  patch -p1 -F 3 < 69_hide_stuff.patch || true
+  patch -p1 -N -F 3 < 50_add_susfs_in_gki-android15-6.6.patch || true
+  patch -p1 -N -F 3 < 69_hide_stuff.patch || true
 else
   echo ">>> 未开启susfs，跳过susfs补丁配置..."
 fi
@@ -236,7 +236,7 @@ cd "$WORKDIR/kernel_workspace"
 if [[ "$KSU_BRANCH" == [kK] && "$APPLY_SUSFS" == [yY] ]]; then
   cp ./susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch ./KernelSU/
   cd ./KernelSU
-  patch -p1 -F 3 < 10_enable_susfs_for_ksu.patch || true
+  patch -p1 -N -F 3 < 10_enable_susfs_for_ksu.patch || true
 fi
 cd "$WORKDIR/kernel_workspace"
 
@@ -250,7 +250,7 @@ if [[ "$APPLY_LZ4" == "y" || "$APPLY_LZ4" == "Y" ]]; then
   cd "$WORKDIR/kernel_workspace/common"
   git apply -p1 < 001-lz4.patch || true
   git apply -p1 < 001-lz4-clearMake.patch || true
-  patch -p1 -F 3 < 002-zstd.patch || true
+  patch -p1 -N -F 3 < 002-zstd.patch || true
   cd "$WORKDIR/kernel_workspace"
 else
   echo ">>> 跳过 LZ4&ZSTD 补丁..."
@@ -268,7 +268,7 @@ if [[ "$APPLY_LZ4KD" == "y" || "$APPLY_LZ4KD" == "Y" ]]; then
   cp -r ./SukiSU_patch/other/zram/lz4k/crypto/* ./common/crypto
   cp ./SukiSU_patch/other/zram/zram_patch/6.6/lz4kd.patch ./common/
   cd "$WORKDIR/kernel_workspace/common"
-  patch -p1 -F 3 < lz4kd.patch || true
+  patch -p1 -N -F 3 < lz4kd.patch || true
   cd "$WORKDIR/kernel_workspace"
 else
   echo ">>> 跳过 LZ4KD 补丁..."
@@ -352,7 +352,7 @@ if [[ "$APPLY_BETTERNET" == "y" || "$APPLY_BETTERNET" == "Y" ]]; then
   #由于部分机型的vintf兼容性检测规则，在开启CONFIG_IP6_NF_NAT后开机会出现"您的设备内部出现了问题。请联系您的设备制造商了解详情。"的提示，故添加一个配置修复补丁，在编译内核时隐藏CONFIG_IP6_NF_NAT=y但不影响对应功能编译
   cd common
   cp "$SCRIPT_DIR/other_patch/config.patch" .
-  patch -p1 -F 3 < config.patch || true
+  patch -p1 -N -F 3 < config.patch || true
   cd ..
 fi
 
@@ -416,8 +416,8 @@ if [[ "$APPLY_DROIDSPACES" == [sSeE] ]]; then
   # 应用 NTSync 补丁
   cp "$SCRIPT_DIR/droidspaces_patch/ntsync_base.patch" .
   cp "$SCRIPT_DIR/droidspaces_patch/ntsync_compat_android15-6.6.patch" .
-  patch -p1 -F 3 < ntsync_base.patch || true
-  patch -p1 -F 3 < ntsync_compat_android15-6.6.patch || true
+  patch -p1 -N -F 3 < ntsync_base.patch || true
+  patch -p1 -N -F 3 < ntsync_compat_android15-6.6.patch || true
   # cgroup CPU/PID 限制 KABI 补丁
   # 本机 KMI 冻结时 CONFIG_CFS_BANDWIDTH=n CONFIG_CGROUP_PIDS=n，
   # 直接开这两项会让 task_group 512->768 字节、css_set 424->448 字节，
@@ -425,7 +425,7 @@ if [[ "$APPLY_DROIDSPACES" == [sSeE] ]]; then
   # 该补丁把 CFS 带宽状态与 pids 控制器状态搬到结构体私有分配区，
   # 使所有 KMI 可见结构体字节不变，两个配置即可正常开机。
   cp "$SCRIPT_DIR/droidspaces_patch/fix_cgroup_limits_kabi_6.6.89.patch" .
-  apply_patch_or_skip fix_cgroup_limits_kabi_6.6.89.patch include/linux/cgroup-defs.h cgroup_pids_kabi
+  apply_patch_or_skip fix_cgroup_limits_kabi_6.6.89.patch kernel/cgroup/cgroup-internal.h cgroup_pids_kabi
   cd ..
   if [[ "$APPLY_DROIDSPACES" == [eE] ]]; then
     echo "正在启用容器环境扩展支持..."
@@ -437,7 +437,7 @@ if [[ "$APPLY_DROIDSPACES" == [sSeE] ]]; then
     echo "CONFIG_DRM_LINDROID_EVDI=y" >> "$DEFCONFIG_FILE"
     cd common
     cp "$SCRIPT_DIR/droidspaces_patch/evdi_drm.patch" .
-    patch -p1 -F 3 < evdi_drm.patch || true
+    patch -p1 -N -F 3 < evdi_drm.patch || true
     cd ..
   fi
 fi
@@ -473,7 +473,9 @@ fi
 
 # ===== 禁用 defconfig 检查 =====
 echo ">>> 禁用 defconfig 检查..."
-sed -i 's/check_defconfig//' ./common/build.config.gki
+if [[ -f ./common/build.config.gki ]]; then
+  sed -i 's/check_defconfig//' ./common/build.config.gki
+fi
 
 # ===== 一键伪装 /proc/version =====
 if [[ -n "$SPOOF_VERSION" ]]; then
