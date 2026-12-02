@@ -331,7 +331,7 @@ jobs:
         if: inputs.susfs_enable
         run: |
           cd kernel_workspace
-          if [[ ${{ github.event.inputs.ksu_type }} != "none" ]]; then
+          if [[ "${{ github.event.inputs.ksu_type }}" == "sukisu" || "${{ github.event.inputs.ksu_type }}" == "bakasu" || "${{ github.event.inputs.ksu_type }}" == "ksunext" || "${{ github.event.inputs.ksu_type }}" == "ksu" ]]; then
             echo "正在添加susfs补丁..."
             git clone --depth=1 https://github.com/cctv18/susfs4oki.git susfs4ksu -b oki-${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}
             cp "$GITHUB_WORKSPACE/other_patch/69_hide_stuff.patch" ./common/69_hide_stuff.patch
@@ -382,7 +382,7 @@ jobs:
           patch -p1 -N -F 3 < lz4kd.patch || true
           
       - name: 添加SUSFS 配置项
-        if: ${{ inputs.susfs_enable && github.event.inputs.ksu_type != 'none' }}
+        if: ${{ inputs.susfs_enable && (github.event.inputs.ksu_type == 'sukisu' || github.event.inputs.ksu_type == 'bakasu' || github.event.inputs.ksu_type == 'ksunext' || github.event.inputs.ksu_type == 'ksu') }}
         run: |
           cd kernel_workspace
           echo "CONFIG_KSU_SUSFS=y" >> ./common/arch/arm64/configs/gki_defconfig
@@ -403,10 +403,10 @@ jobs:
       - name: 添加 KSU & 其他配置项
         run: |
           cd kernel_workspace
-          if [[ "${{ github.event.inputs.ksu_type }}" == "none" ]]; then
-            echo "CONFIG_KSU=n" >> ./common/arch/arm64/configs/gki_defconfig
-          else
+          if [[ "${{ github.event.inputs.ksu_type }}" == "sukisu" || "${{ github.event.inputs.ksu_type }}" == "bakasu" || "${{ github.event.inputs.ksu_type }}" == "ksunext" || "${{ github.event.inputs.ksu_type }}" == "ksu" ]]; then
             echo "CONFIG_KSU=y" >> ./common/arch/arm64/configs/gki_defconfig
+          else
+            echo "CONFIG_KSU=n" >> ./common/arch/arm64/configs/gki_defconfig
           fi
           if [[ "${{ github.event.inputs.susfs_enable }}" == "false" ]]; then
             echo "CONFIG_KSU_SUSFS=n" >> ./common/arch/arm64/configs/gki_defconfig
@@ -467,7 +467,7 @@ jobs:
       - name: 添加 BBR 等一系列拥塞控制算法
         run: |
           cd kernel_workspace
-          if [[ "${{ github.event.inputs.bbr_enable }}" != "false" ]]; then
+          if [[ "${{ github.event.inputs.bbr_enable }}" == "true" || "${{ github.event.inputs.bbr_enable }}" == "default" ]]; then
             echo "正在添加BBR等拥塞控制算法..."
             #开启TCP拥塞控制算法控制器（必需）
             echo "CONFIG_TCP_CONG_ADVANCED=y" >> ./common/arch/arm64/configs/gki_defconfig
@@ -510,7 +510,7 @@ jobs:
 
       - name: 启用 Droidspaces 容器支持
         run: |
-          if [[ "${{ github.event.inputs.droidspaces_enable }}" != "false" ]]; then
+          if [[ "${{ github.event.inputs.droidspaces_enable }}" == "standard" || "${{ github.event.inputs.droidspaces_enable }}" == "extend" ]]; then
             echo "正在启用 Droidspaces 容器支持..."
             cd kernel_workspace/common
             # 修补 oplus_bsp_midas 行为，避免开机崩溃
@@ -796,7 +796,9 @@ jobs:
           sudo rm -rf /opt/ghc &
           sudo rm -rf /opt/hostedtoolcache/CodeQL &
           FEATURE_KSU=0
-          if [[ "${{ github.event.inputs.ksu_type }}" != "none" ]]; then FEATURE_KSU=1; fi
+          case "${{ github.event.inputs.ksu_type }}" in
+            sukisu|bakasu|ksunext|ksu) FEATURE_KSU=1 ;;
+          esac
           FEATURE_SUSFS=0
           if [[ "$FEATURE_KSU" == "1" && "${{ github.event.inputs.susfs_enable }}" == "true" ]]; then FEATURE_SUSFS=1; fi
           FEATURE_LZ4KD=0
