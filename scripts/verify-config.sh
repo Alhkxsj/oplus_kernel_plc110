@@ -92,7 +92,14 @@ if enabled FEATURE_BETTERNET; then
 fi
 
 case "${FEATURE_BBR:-0}" in
-  0|"") ;;
+  0|"")
+    # The source defconfig enables BBR; a disabled request must actually turn it off.
+    checks=$((checks + 1))
+    if grep -qx "CONFIG_TCP_CONG_BBR=y" "$CONFIG_FILE"; then
+      echo "verify-config: BBR requested disabled but CONFIG_TCP_CONG_BBR=y" >&2
+      failed=1
+    fi
+    ;;
   1)
     require TCP_CONG_BBR
     ;;
