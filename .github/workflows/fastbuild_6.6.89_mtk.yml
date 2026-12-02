@@ -8,6 +8,10 @@ env:
   KERNEL_NAME: 'android15-8-g29d86c5fc9dd-abogki428889875-4k'
   CCACHE_KEY: ccache-ecsv4-mtk_6.6.89
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 on:
   workflow_dispatch:
     inputs:
@@ -109,6 +113,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 180
     outputs:
       ksuver: ${{ steps.ksu_version.outputs.ksuver }}
       ak3name: ${{ steps.create_zip.outputs.ak3name }}
@@ -116,6 +121,12 @@ jobs:
       actions: write
       contents: read
     steps:
+      - name: 检出构建脚本仓库
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: 安装环境依赖+初始化源码仓库及llvm-Clang18工具链
         run: |
           rm -rf kernel_workspace
@@ -130,40 +141,45 @@ jobs:
           sudo rm -rf /var/lib/man-db/auto-update &&
           sudo apt update &&
           sudo apt-get install -y --no-install-recommends binutils python-is-python3 libssl-dev libelf-dev &
+          APT_PID=$!
           #旧版完整指令：（由于经过验证大部分指令已内置于GitHub Action环境中，故进行精简）
           #sudo apt-get install -y --no-install-recommends curl bison flex make binutils git perl gcc python3 python-is-python3 bc libssl-dev libelf-dev zip unzip ccache
           
-          #使用最新版ccache-ECS（特化优化内核编译缓存，大幅提升二次不同配置编译速度）
-          wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/lib/ccache-x86-64 -O ccache &&
+          #使用仓库内自带的 ccache-ECS（特化优化内核编译缓存，大幅提升二次不同配置编译速度）
+          cp "$GITHUB_WORKSPACE/lib/ccache-x86-64" ./ccache &&
           sudo cp -f ./ccache /usr/bin/ccache &&
           sudo chmod +x /usr/bin/ccache &&
           rm -f ./ccache &
+          CCACHE_PID=$!
           
           echo "正在克隆源码仓库..."
           aria2c -s16 -x16 -k1M https://github.com/Alhkxsj/android_kernel_oneplus_mt6991/archive/refs/heads/oneplus/mt6991_v_15.0.2_ace5_ultra_6.6.89.zip -o common.zip &&
           unzip -q common.zip && 
           mv "android_kernel_oneplus_mt6991-oneplus-mt6991_v_15.0.2_ace5_ultra_6.6.89" common &&
           rm -rf common.zip &
+          SOURCE_PID=$!
           
           echo "正在克隆llvm-clang18工具链..." &&
           mkdir -p clang18 &&
           aria2c -s16 -x16 -k1M https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang18-r510928/clang-r510928.zip -o clang.zip &&
           unzip -q clang.zip -d clang18 &&
           rm -rf clang.zip &
+          CLANG_PID=$!
           
           echo "正在克隆构建工具..." &&
           aria2c -s16 -x16 -k1M https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang18-r510928/build-tools.zip -o build-tools.zip &&
           unzip -q build-tools.zip &&
           rm -rf build-tools.zip &
+          TOOLS_PID=$!
           
-          wait
+          wait "$APT_PID"
+          wait "$CCACHE_PID"
+          wait "$SOURCE_PID"
+          wait "$CLANG_PID"
+          wait "$TOOLS_PID"
           echo "所有源码及llvm-Clang18工具链初始化完成！"
-          echo "正在去除 ABI 保护 & 去除 dirty 后缀..."
+          echo "正在去除 ABI 保护..."
           rm common/android/abi_gki_protected_exports_* || true
-          for f in common/scripts/setlocalversion; do
-            sed -i 's/ -dirty//g' "$f"
-            sed -i '$i res=$(echo "$res" | sed '\''s/-dirty//g'\'')' "$f"
-          done
 
       - name: 配置ccache目录
         run: |
@@ -262,7 +278,7 @@ jobs:
           cd kernel_workspace
           if [[ ${{ github.event.inputs.ksu_type }} == "sukisu" || ${{ github.event.inputs.ksu_type }} == "bakasu" ]]; then
             echo "正在配置BakaSU（由于SukiSU长期未维护无法正常编译，且BakaSU兼容sukisu管理器，故SukiSU源码仓库已重定向为bakasu）..."
-            curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/refs/heads/main/kernel/setup.sh" | bash -s main
+            curl -fLSs --retry 3 --retry-delay 2 "https://raw.githubusercontent.com/Baka-SU/BakaSU/refs/heads/main/kernel/setup.sh" | bash -s main
             echo 'CONFIG_KSU_FULL_NAME_FORMAT="%TAG_NAME%-%COMMIT_SHA%@cctv18"' >> ./common/arch/arm64/configs/gki_defconfig
             cd ./KernelSU
             # 生成自定义版本号（基于提交计数）, 失败时使用 114514
@@ -272,7 +288,7 @@ jobs:
             echo "ksuver=$KSU_VERSION" >> $GITHUB_OUTPUT
           elif [[ ${{ github.event.inputs.ksu_type }} == "ksunext" ]]; then
             echo "正在配置KernelSU Next..."
-            curl -LSs "https://raw.githubusercontent.com/pershoot/KernelSU-Next/refs/heads/dev-susfs/kernel/setup.sh" | bash -s dev-susfs
+            curl -fLSs --retry 3 --retry-delay 2 "https://raw.githubusercontent.com/pershoot/KernelSU-Next/refs/heads/dev-susfs/kernel/setup.sh" | bash -s dev-susfs
             cd KernelSU-Next
             rm -rf .git
             KSU_VERSION=$(expr $(curl -sI "https://api.github.com/repos/pershoot/KernelSU-Next/commits?sha=dev&per_page=1" | grep -i "link:" | sed -n 's/.*page=\([0-9]*\)>; rel="last".*/\1/p') "+" 30000)
@@ -283,11 +299,11 @@ jobs:
             sed -i "s/KSU_VERSION_TAG_FALLBACK := v0.0.1/KSU_VERSION_TAG_FALLBACK := $KSU_GIT_TAG/g" kernel/Kbuild
             #为KernelSU Next添加WildKSU管理器支持
             cd ../common/drivers/kernelsu
-            wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/apk_sign.patch
+            cp "$GITHUB_WORKSPACE/other_patch/apk_sign.patch" .
             patch -p2 -N -F 3 < apk_sign.patch || true
           elif [[ ${{ github.event.inputs.ksu_type }} == "ksu" ]]; then
             echo "正在配置原版 KernelSU (tiann/KernelSU)..."
-            curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
+            curl -fLSs --retry 3 --retry-delay 2 "https://raw.githubusercontent.com/tiann/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
             cd ./KernelSU
             KSU_VERSION=$(expr $(curl -sI "https://api.github.com/repos/tiann/KernelSU/commits?sha=main&per_page=1" | grep -i "link:" | sed -n 's/.*page=\([0-9]*\)>; rel="last".*/\1/p') "+" 30000)
             echo "KSUVER=$KSU_VERSION" >> $GITHUB_ENV
@@ -304,7 +320,7 @@ jobs:
           if [[ ${{ github.event.inputs.ksu_type }} != "none" ]]; then
             echo "正在添加susfs补丁..."
             git clone --depth=1 https://github.com/cctv18/susfs4oki.git susfs4ksu -b oki-${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}
-            wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/69_hide_stuff.patch -O ./common/69_hide_stuff.patch
+            cp "$GITHUB_WORKSPACE/other_patch/69_hide_stuff.patch" ./common/69_hide_stuff.patch
             cp ./susfs4ksu/kernel_patches/50_add_susfs_in_gki-${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch ./common/
             cp ./susfs4ksu/kernel_patches/fs/* ./common/fs/
             cp ./susfs4ksu/kernel_patches/include/linux/* ./common/include/linux/
@@ -327,11 +343,10 @@ jobs:
         run: |
           echo "正在添加lz4 1.10.0 & zstd 1.5.7补丁…"
           cd kernel_workspace
-          git clone --depth=1 https://github.com/$GITHUB_REPOSITORY.git -b $GITHUB_REF_NAME $GITHUB_ACTOR
-          cp ./$GITHUB_ACTOR/zram_patch/001-lz4.patch ./common/
-          cp ./$GITHUB_ACTOR/zram_patch/001-lz4-clearMake.patch ./common/
-          cp ./$GITHUB_ACTOR/zram_patch/lz4armv8.S ./common/lib
-          cp ./$GITHUB_ACTOR/zram_patch/002-zstd.patch ./common/
+          cp "$GITHUB_WORKSPACE/zram_patch/001-lz4.patch" ./common/
+          cp "$GITHUB_WORKSPACE/zram_patch/001-lz4-clearMake.patch" ./common/
+          cp "$GITHUB_WORKSPACE/zram_patch/lz4armv8.S" ./common/lib
+          cp "$GITHUB_WORKSPACE/zram_patch/002-zstd.patch" ./common/
           cd ./common
           git apply -p1 < 001-lz4.patch || true
           git apply -p1 < 001-lz4-clearMake.patch || true
@@ -426,7 +441,7 @@ jobs:
           echo "CONFIG_IP6_NF_TARGET_MASQUERADE=y" >> ./common/arch/arm64/configs/gki_defconfig
           #由于部分机型的vintf兼容性检测规则，在开启CONFIG_IP6_NF_NAT后开机会出现"您的设备内部出现了问题。请联系您的设备制造商了解详情。"的提示，故添加一个配置修复补丁，在编译内核时隐藏CONFIG_IP6_NF_NAT=y但不影响对应功能编译
           cd common
-          wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/config.patch
+          cp "$GITHUB_WORKSPACE/other_patch/config.patch" .
           patch -p1 -F 3 < config.patch || true
 
       - name: 添加 BBR 等一系列拥塞控制算法
@@ -475,11 +490,11 @@ jobs:
             echo "正在启用 Droidspaces 容器支持..."
             cd kernel_workspace/common
             # 修补 oplus_bsp_midas 行为，避免开机崩溃
-            wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/droidspaces_patch/fix_oplus_bsp_midas.patch
+            cp "$GITHUB_WORKSPACE/droidspaces_patch/fix_oplus_bsp_midas.patch" .
             patch -p1 -F 3 < fix_oplus_bsp_midas.patch
             # 应用 NTSync 补丁
-            wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/droidspaces_patch/ntsync_base.patch
-            wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/droidspaces_patch/ntsync_compat_${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch
+            cp "$GITHUB_WORKSPACE/droidspaces_patch/ntsync_base.patch" .
+            cp "$GITHUB_WORKSPACE/droidspaces_patch/ntsync_compat_${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch" .
             patch -p1 -F 3 < ntsync_base.patch || true
             patch -p1 -F 3 < ntsync_compat_${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch || true
             # cgroup CPU/PID 限制 KABI 补丁
@@ -488,7 +503,7 @@ jobs:
             # vendor 模块按冻结布局编译，加载时 MODVERSIONS CRC 校验失败 -> bootloop。
             # 该补丁把 CFS 带宽状态与 pids 控制器状态搬到结构体私有分配区，
             # 使所有 KMI 可见结构体字节不变，两个配置即可正常开机。
-            wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/droidspaces_patch/fix_cgroup_limits_kabi_6.6.89.patch
+            cp "$GITHUB_WORKSPACE/droidspaces_patch/fix_cgroup_limits_kabi_6.6.89.patch" .
             patch -p1 -F 3 < fix_cgroup_limits_kabi_6.6.89.patch
             # 开启 Droidspaces 容器所需内核支持
             echo "CONFIG_PID_NS=y" >> ./arch/arm64/configs/gki_defconfig
@@ -526,7 +541,7 @@ jobs:
               # 开启 systemd-coredump 支持
               echo "CONFIG_STATIC_USERMODEHELPER=n" >> ./arch/arm64/configs/gki_defconfig
               # 添加 Lindroid EVDI DRM 驱动
-              wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/droidspaces_patch/evdi_drm.patch
+              cp "$GITHUB_WORKSPACE/droidspaces_patch/evdi_drm.patch" .
               patch -p1 -F 3 < evdi_drm.patch || true
               echo "CONFIG_DRM_LINDROID_EVDI=y" >> ./arch/arm64/configs/gki_defconfig
             fi
@@ -554,34 +569,40 @@ jobs:
           cd kernel_workspace
           echo "CONFIG_BBG=y" >> ./common/arch/arm64/configs/gki_defconfig
           cd ./common
-          curl -sSL https://github.com/cctv18/Baseband-guard/raw/master/setup.sh | bash
+          curl -fsSL --retry 3 --retry-delay 2 https://github.com/cctv18/Baseband-guard/raw/master/setup.sh | bash
           sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig
+          if ! grep -q 'baseband_guard' security/Kconfig; then
+            echo "错误：Baseband-guard 未写入 security/Kconfig" >&2
+            exit 1
+          fi
 
       - name: 添加制作名称
+        env:
+          KERNEL_SUFFIX_INPUT: ${{ github.event.inputs.kernel_suffix }}
         run: |
           cd kernel_workspace
           echo "替换内核版本后缀..."
-          if [[ -n "${{ github.event.inputs.kernel_suffix }}" ]]; then
-            echo "当前内核版本后缀：${{ github.event.inputs.kernel_suffix }}"
-            for f in ./common/scripts/setlocalversion; do
-              sed -i "\$s|echo \"\\\$res\"|echo \"-${{ github.event.inputs.kernel_suffix }}\"|" "$f"
-            done
-            sudo sed -i 's/-4k/-${{ github.event.inputs.KERNEL_SUFFIX }}/g' ./common/arch/arm64/configs/gki_defconfig
+          if [[ -n "$KERNEL_SUFFIX_INPUT" ]]; then
+            KERNEL_SUFFIX="$KERNEL_SUFFIX_INPUT"
           else
-            echo "当前内核版本后缀：${{ env.KERNEL_NAME }}"
-            for f in ./common/scripts/setlocalversion; do
-              sed -i "\$s|echo \"\\\$res\"|echo \"-${{ env.KERNEL_NAME }}\"|" "$f"
-            done
-            sudo sed -i 's/-4k/-${{ env.KERNEL_NAME }}/g' ./common/arch/arm64/configs/gki_defconfig
+            KERNEL_SUFFIX="${{ env.KERNEL_NAME }}"
           fi
+          if [[ ! "$KERNEL_SUFFIX" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+            echo "错误：内核后缀只能包含字母、数字、点、下划线、加号、减号" >&2
+            exit 1
+          fi
+          echo "当前内核版本后缀：$KERNEL_SUFFIX"
+          sudo sed -i "s/-4k/-${KERNEL_SUFFIX}/g" ./common/arch/arm64/configs/gki_defconfig
           sed -i 's/${scm_version}//' ./common/scripts/setlocalversion
           echo "CONFIG_LOCALVERSION_AUTO=n" >> ./common/arch/arm64/configs/gki_defconfig
 
       - name: 伪装 /proc/version（一键伪装）
         if: ${{ github.event.inputs.spoof_version != '' }}
+        env:
+          SPOOF_INPUT: ${{ github.event.inputs.spoof_version }}
         run: |
           cd kernel_workspace
-          SPOOF="${{ github.event.inputs.spoof_version }}"
+          SPOOF="$SPOOF_INPUT"
           echo "已启用一键伪装，解析贴入字符串..."
           # Linux version <release> (<USER>@<HOST>) (<COMPILER>) #<VER> SMP PREEMPT <TIMESTAMP>
           RELEASE=$(echo "$SPOOF" | sed -nE 's/^Linux version ([^ ]+) .*/\1/p')
@@ -591,15 +612,52 @@ jobs:
           BUILD_VERSION=$(echo "$SPOOF" | sed -nE 's/.*\) #([0-9]+).*/\1/p')
           BUILD_TIMESTAMP=$(echo "$SPOOF" | sed -nE 's/.*\) #[0-9]+ SMP PREEMPT (.*)$/\1/p')
 
+          if [[ -z "$RELEASE" || -z "$BUILD_USER" || -z "$BUILD_HOST" || -z "$COMPILER" || -z "$BUILD_VERSION" || -z "$BUILD_TIMESTAMP" ]]; then
+            echo "错误：无法完整解析伪装字符串，请确认是原厂 cat /proc/version 的完整输出" >&2
+            exit 1
+          fi
+          if [[ ! "$RELEASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9._+-]+)?$ ]]; then
+            echo "错误：release 含非法字符: $RELEASE" >&2
+            exit 1
+          fi
+          if [[ ! "$BUILD_VERSION" =~ ^[0-9]+$ ]]; then
+            echo "错误：build version 非数字: $BUILD_VERSION" >&2
+            exit 1
+          fi
+          if [[ "$COMPILER" == *'"'* ]]; then
+            echo "错误：compiler 字符串含双引号" >&2
+            exit 1
+          fi
+
+          V=$(sed -n 's/^VERSION = //p' ./common/Makefile | head -n1)
+          P=$(sed -n 's/^PATCHLEVEL = //p' ./common/Makefile | head -n1)
+          S=$(sed -n 's/^SUBLEVEL = //p' ./common/Makefile | head -n1)
+          SOURCE_VERSION="$V.$P.$S"
+          if [[ -z "$V" || -z "$P" || -z "$S" ]]; then
+            echo "错误：无法读取内核源码版本" >&2
+            exit 1
+          fi
+          if [[ "$RELEASE" != "$SOURCE_VERSION" && "$RELEASE" != "$SOURCE_VERSION"-* ]]; then
+            echo "错误：伪装 release ($RELEASE) 与源码版本 ($SOURCE_VERSION) 不一致" >&2
+            exit 1
+          fi
+
+          RELEASE_SUFFIX="${RELEASE#"$SOURCE_VERSION"}"
+          RELEASE_SUFFIX="${RELEASE_SUFFIX#-}"
           echo "release=$RELEASE"
           echo "user=$BUILD_USER host=$BUILD_HOST"
           echo "version=$BUILD_VERSION timestamp=$BUILD_TIMESTAMP"
+          echo "localversion=$RELEASE_SUFFIX"
 
-          # release: CONFIG_LOCALVERSION + setlocalversion
-          sudo sed -i "s|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION=\"-${RELEASE}\"|" ./common/arch/arm64/configs/gki_defconfig
+          # release: 只把版本号之后的后缀写入 CONFIG_LOCALVERSION
+          if [[ -n "$RELEASE_SUFFIX" ]]; then
+            sudo sed -i "s|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION=\"-${RELEASE_SUFFIX}\"|" ./common/arch/arm64/configs/gki_defconfig
+          else
+            sudo sed -i 's|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION=""|' ./common/arch/arm64/configs/gki_defconfig
+          fi
           echo "CONFIG_LOCALVERSION_AUTO=n" >> ./common/arch/arm64/configs/gki_defconfig
-          sed -i "\$s|echo \"\\\$res\"|echo \"-${RELEASE}\"|" ./common/scripts/setlocalversion
           sed -i 's/${scm_version}//' ./common/scripts/setlocalversion
+          echo "SPOOF_RELEASE=$RELEASE" >> $GITHUB_ENV
 
           # USER/HOST/VERSION/TIMESTAMP: KBUILD_BUILD_* env
           # 多行 heredoc 格式，值含空格也安全
@@ -619,7 +677,10 @@ jobs:
           } >> $GITHUB_ENV
 
           # COMPILER: mkcompile_h 无 env 入口，直接 patch
-          sed -i "s|.*#define LINUX_COMPILER.*|#define LINUX_COMPILER \"${COMPILER}\"|" ./common/scripts/mkcompile_h
+          COMPILER_ESC=${COMPILER//\\/\\\\}
+          COMPILER_ESC=${COMPILER_ESC//&/\\&}
+          COMPILER_ESC=${COMPILER_ESC//|/\\|}
+          sed -i "s|.*#define LINUX_COMPILER.*|#define LINUX_COMPILER \"${COMPILER_ESC}\"|" ./common/scripts/mkcompile_h
           echo "伪装完成"
       - name: 构建内核
         run: |
@@ -635,7 +696,9 @@ jobs:
           echo "LLD版本: $LLD_VERSION"
           pahole_version=$(pahole --version 2>/dev/null | head -n1); [ -z "$pahole_version" ] && echo "pahole版本：未安装" || echo "pahole版本：$pahole_version"
           
-          export CCACHE_LOGFILE="${{ github.workspace }}/kernel_workspace/ccache.log"
+          if [[ "${{ inputs.ccache_debug }}" == "true" ]]; then
+            export CCACHE_LOGFILE="${{ github.workspace }}/kernel_workspace/ccache.log"
+          fi
           export CCACHE_COMPILERCHECK="none"
           export CCACHE_BASEDIR="${{ github.workspace }}"
           export CCACHE_NOHASHDIR="true"
@@ -643,12 +706,12 @@ jobs:
           export CCACHE_DIR="${{ env.CCACHE_DIR }}"
           export CCACHE_MAXSIZE="3G"
           export CCACHE_IS_KERNEL_COMPILING="true"
-          echo "sloppiness = file_stat_matches,include_file_ctime,include_file_mtime,pch_defines,file_macro,time_macros" >> "$CCACHE_DIR/ccache.conf"
+          ccache -o sloppiness="file_stat_matches,include_file_ctime,include_file_mtime,pch_defines,file_macro,time_macros" >/dev/null 2>&1 || true
           
           cd kernel_workspace/common
-          wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/lib/libfakestat.so
-          wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/lib/libfaketimeMT.so
-          chmod 777 ./*.so
+          cp "$GITHUB_WORKSPACE/lib/libfakestat.so" .
+          cp "$GITHUB_WORKSPACE/lib/libfaketimeMT.so" .
+          chmod 755 ./*.so
           export FAKESTAT="2025-05-25 12:00:00"
           export FAKETIME="@2025-05-25 13:00:00"
           echo "FAKESTAT=$FAKESTAT" >> $GITHUB_ENV
@@ -692,16 +755,52 @@ jobs:
           sudo rm -rf /usr/local/lib/android &
           sudo rm -rf /opt/ghc &
           sudo rm -rf /opt/hostedtoolcache/CodeQL &
-          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="ccache clang" LD="ld.lld" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error gki_defconfig &&
-          if [[ "${{ github.event.inputs.droidspaces_enable }}" != "false" ]]; then
-            for option in CFS_BANDWIDTH CGROUP_PIDS FAIR_GROUP_SCHED MODVERSIONS MEMCG; do
-              if ! grep -qx "CONFIG_${option}=y" out/.config; then
-                echo "错误：最终配置未启用 CONFIG_${option}，停止构建。" >&2
-                exit 1
-              fi
-            done
+          FEATURE_KSU=0
+          if [[ "${{ github.event.inputs.ksu_type }}" != "none" ]]; then FEATURE_KSU=1; fi
+          FEATURE_SUSFS=0
+          if [[ "$FEATURE_KSU" == "1" && "${{ github.event.inputs.susfs_enable }}" == "true" ]]; then FEATURE_SUSFS=1; fi
+          FEATURE_LZ4KD=0
+          if [[ "${{ github.event.inputs.lz4kd_enable }}" == "true" ]]; then FEATURE_LZ4KD=1; fi
+          FEATURE_BETTERNET=0
+          if [[ "${{ github.event.inputs.better_net }}" == "true" ]]; then FEATURE_BETTERNET=1; fi
+          FEATURE_BBR=0
+          case "${{ github.event.inputs.bbr_enable }}" in
+            true) FEATURE_BBR=1 ;;
+            default) FEATURE_BBR=default ;;
+          esac
+          FEATURE_DROIDSPACES=0
+          case "${{ github.event.inputs.droidspaces_enable }}" in
+            standard) FEATURE_DROIDSPACES=standard ;;
+            extend) FEATURE_DROIDSPACES=extend ;;
+          esac
+          FEATURE_ADIOS=0
+          if [[ "${{ github.event.inputs.adios_enable }}" == "true" ]]; then FEATURE_ADIOS=1; fi
+          FEATURE_REKERNEL=0
+          if [[ "${{ github.event.inputs.rekernel_enable }}" == "true" ]]; then FEATURE_REKERNEL=1; fi
+          FEATURE_BBG=0
+          if [[ "${{ github.event.inputs.baseband_guard }}" == "true" ]]; then FEATURE_BBG=1; fi
+          export FEATURE_KSU FEATURE_SUSFS FEATURE_LZ4KD FEATURE_BETTERNET FEATURE_BBR
+          export FEATURE_DROIDSPACES FEATURE_ADIOS FEATURE_REKERNEL FEATURE_BBG
+          export VERIFY_SOURCE_DEFAULTS=1
+
+          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="ccache clang" LD="ld.lld" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error gki_defconfig
+
+          # defconfig 里追加的行可能被依赖关系丢弃，以最终 .config 为准
+          "$GITHUB_WORKSPACE/scripts/verify-config.sh" out/.config
+
+          if [[ -n "${SPOOF_RELEASE:-}" ]]; then
+            ACTUAL_RELEASE=$(make -s LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- O=out kernelrelease)
+            if [[ "$ACTUAL_RELEASE" != "$SPOOF_RELEASE" ]]; then
+              echo "错误：kernelrelease=$ACTUAL_RELEASE，期望 $SPOOF_RELEASE" >&2
+              exit 1
+            fi
+            echo "版本校验通过: $ACTUAL_RELEASE"
           fi
+
           make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="$(pwd)/cc-wrapper" LD="$(pwd)/ld-wrapper" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error Image
+
+          # Droidspaces 构建额外校验 KMI 冻结结构体大小
+          "$GITHUB_WORKSPACE/scripts/verify-config.sh" out/.config out/vmlinux
           
           # 编译后时间劫持二次校验
           echo "--- 编译后环境时间: $(LD_PRELOAD=$PRELOAD_LIBS date) ---"
@@ -715,6 +814,7 @@ jobs:
 
       - name: 保存新的 ccache 缓存
         if: inputs.ccache_update || steps.ccache-restore.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@v5
         with:
           path: ${{ env.CCACHE_DIR }}
@@ -756,7 +856,7 @@ jobs:
             KSU_TYPENAME="none"
           fi
           if [[ "${{ github.event.inputs.lz4kd_enable }}" == "true" ]]; then
-            wget https://raw.githubusercontent.com/$GITHUB_REPOSITORY/refs/heads/$GITHUB_REF_NAME/zram.zip
+            cp "$GITHUB_WORKSPACE/zram.zip" .
           fi
           if [[ ${{ github.event.inputs.kpm_enable }} == 'true' ]]; then
             wget https://github.com/cctv18/KPatch-Next/releases/latest/download/kpn.zip
@@ -798,14 +898,15 @@ jobs:
         with:
           path: ${{ github.workspace }}/kernel_workspace/AnyKernel*.zip
           archive: false
+          if-no-files-found: error
 
   release:
     needs: build
     if: ${{ inputs.release_enable == true }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: write
-      packages: write
       actions: read
       
     steps:

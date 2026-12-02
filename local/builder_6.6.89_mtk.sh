@@ -11,6 +11,10 @@ echo ">>> 读取用户配置..."
 MANIFEST=${MANIFEST:-oppo+oplus+realme}
 read -p "请输入自定义内核后缀（默认：android15-8-g29d86c5fc9dd-abogki428889875-4k）: " CUSTOM_SUFFIX
 CUSTOM_SUFFIX=${CUSTOM_SUFFIX:-android15-8-g29d86c5fc9dd-abogki428889875-4k}
+if [[ ! "$CUSTOM_SUFFIX" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+  echo "错误：内核后缀只能包含字母、数字、点、下划线、加号、减号" >&2
+  exit 1
+fi
 read -p "是否启用susfs？(y/n，默认：y): " APPLY_SUSFS
 APPLY_SUSFS=${APPLY_SUSFS:-y}
 read -p "是否启用 KPM？(y-启用 KpatchNext独立kpm实现, n-关闭kpm，默认：n): " USE_PATCH_LINUX
@@ -66,6 +70,39 @@ echo "启用内核级基带保护: $APPLY_BBG"
 echo "===================="
 echo
 
+# ===== 功能校验开关（供 scripts/verify-config.sh 使用）=====
+FEATURE_KSU=0
+case "$KSU_BRANCH" in
+  [yYrRnNkK]) FEATURE_KSU=1 ;;
+esac
+FEATURE_SUSFS=0
+if [[ "$FEATURE_KSU" == "1" && "$APPLY_SUSFS" == [yY] ]]; then
+  FEATURE_SUSFS=1
+fi
+FEATURE_LZ4KD=0
+[[ "$APPLY_LZ4KD" == [yY] ]] && FEATURE_LZ4KD=1
+FEATURE_BETTERNET=0
+[[ "$APPLY_BETTERNET" == [yY] ]] && FEATURE_BETTERNET=1
+FEATURE_BBR=0
+case "$APPLY_BBR" in
+  [yY]) FEATURE_BBR=1 ;;
+  [dD]) FEATURE_BBR=default ;;
+esac
+FEATURE_DROIDSPACES=0
+case "$APPLY_DROIDSPACES" in
+  [sS]) FEATURE_DROIDSPACES=standard ;;
+  [eE]) FEATURE_DROIDSPACES=extend ;;
+esac
+FEATURE_ADIOS=0
+[[ "$APPLY_ADIOS" == [yY] ]] && FEATURE_ADIOS=1
+FEATURE_REKERNEL=0
+[[ "$APPLY_REKERNEL" == [yY] ]] && FEATURE_REKERNEL=1
+FEATURE_BBG=0
+[[ "$APPLY_BBG" == [yY] ]] && FEATURE_BBG=1
+export FEATURE_KSU FEATURE_SUSFS FEATURE_LZ4KD FEATURE_BETTERNET FEATURE_BBR
+export FEATURE_DROIDSPACES FEATURE_ADIOS FEATURE_REKERNEL FEATURE_BBG
+export VERIFY_SOURCE_DEFAULTS=1
+
 # ===== 创建工作目录 =====
 WORKDIR="$SCRIPT_DIR"
 cd "$WORKDIR"
@@ -81,12 +118,28 @@ SU() {
     fi
 }
 
-SU apt-mark hold firefox && apt-mark hold libc-bin && apt-mark hold man-db
+SU apt-mark hold firefox libc-bin man-db
 SU rm -rf /var/lib/man-db/auto-update
 SU apt-get update
 SU apt-get install --no-install-recommends -y curl bison flex clang binutils dwarves git lld pahole zip perl make gcc python3 python-is-python3 bc libssl-dev libelf-dev cpio xz-utils tar unzip
 SU rm -rf ./llvm.sh && wget https://apt.llvm.org/llvm.sh && chmod +x llvm.sh
 SU ./llvm.sh 18 all
+
+# ===== 本地 ccache =====
+case "$(uname -m)" in
+  x86_64) CCACHE_BIN="$SCRIPT_DIR/lib/ccache-x86-64" ;;
+  aarch64|arm64) CCACHE_BIN="$SCRIPT_DIR/lib/ccache-arm64" ;;
+  *) CCACHE_BIN="" ;;
+esac
+if [[ -n "$CCACHE_BIN" && -x "$CCACHE_BIN" ]]; then
+  mkdir -p "$WORKDIR/ccache-bin"
+  ln -sf "$CCACHE_BIN" "$WORKDIR/ccache-bin/clang"
+  export PATH="$WORKDIR/ccache-bin:$PATH"
+  export CCACHE_DIR="$WORKDIR/.ccache"
+  export CCACHE_MAXSIZE=5G
+  "$CCACHE_BIN" -M 5G >/dev/null 2>&1 || true
+  echo ">>> 使用本地 ccache: $CCACHE_BIN"
+fi
 
 # ===== 初始化仓库 =====
 echo ">>> 初始化仓库..."
@@ -96,20 +149,12 @@ cd kernel_workspace
 git clone --depth=1 https://github.com/Alhkxsj/android_kernel_oneplus_mt6991 -b oneplus/mt6991_v_15.0.2_ace5_ultra_6.6.89 common
 echo ">>> 初始化仓库完成"
 
-# ===== 清除 abi 文件、去除 -dirty 后缀 =====
-echo ">>> 正在清除 ABI 文件及去除 dirty 后缀..."
+# ===== 清除 abi 文件、替换版本后缀 =====
+echo ">>> 正在清除 ABI 文件并设置版本后缀..."
 rm common/android/abi_gki_protected_exports_* || true
 
-for f in common/scripts/setlocalversion; do
-  sed -i 's/ -dirty//g' "$f"
-  sed -i '$i res=$(echo "$res" | sed '\''s/-dirty//g'\'')' "$f"
-done
-
-# ===== 替换版本后缀 =====
-echo ">>> 替换内核版本后缀..."
-for f in ./common/scripts/setlocalversion; do
-  sed -i "\$s|echo \"\\\$res\"|echo \"-${CUSTOM_SUFFIX}\"|" "$f"
-done
+# 当前源码的 setlocalversion 末行直接拼接 KERNELVERSION/config_localversion，
+# 不再使用 $res 变量；版本后缀只通过 CONFIG_LOCALVERSION 注入。
 sudo sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-'${CUSTOM_SUFFIX}'"/' ./common/arch/arm64/configs/gki_defconfig
 sed -i 's/${scm_version}//' ./common/scripts/setlocalversion
 echo "CONFIG_LOCALVERSION_AUTO=n" >> ./common/arch/arm64/configs/gki_defconfig
@@ -117,11 +162,11 @@ echo "CONFIG_LOCALVERSION_AUTO=n" >> ./common/arch/arm64/configs/gki_defconfig
 # ===== 拉取 KSU 并设置版本号 =====
 if [[ $KSU_BRANCH == [yYrR] ]]; then
   echo ">>> 拉取 BakaSU 并设置版本（由于SukiSU长期未维护无法正常编译，且BakaSU兼容sukisu管理器，故SukiSU源码仓库已重定向为bakasu）..."
-  curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash -s main
+  curl -fLSs --retry 3 --retry-delay 2 "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash -s main
   echo 'CONFIG_KSU_FULL_NAME_FORMAT="%TAG_NAME%-%COMMIT_SHA%@cctv18"' >> ./common/arch/arm64/configs/gki_defconfig
 elif [[ "$KSU_BRANCH" == "n" || "$KSU_BRANCH" == "N" ]]; then
   echo ">>> 拉取 KernelSU Next 并设置版本..."
-  curl -LSs "https://raw.githubusercontent.com/pershoot/KernelSU-Next/refs/heads/dev-susfs/kernel/setup.sh" | bash -s dev-susfs
+  curl -fLSs --retry 3 --retry-delay 2 "https://raw.githubusercontent.com/pershoot/KernelSU-Next/refs/heads/dev-susfs/kernel/setup.sh" | bash -s dev-susfs
   cd KernelSU-Next
   rm -rf .git
   KSU_VERSION=$(expr $(curl -sI "https://api.github.com/repos/pershoot/KernelSU-Next/commits?sha=dev&per_page=1" | grep -i "link:" | sed -n 's/.*page=\([0-9]*\)>; rel="last".*/\1/p') "+" 30000)
@@ -130,11 +175,11 @@ elif [[ "$KSU_BRANCH" == "n" || "$KSU_BRANCH" == "N" ]]; then
   sed -i "s/KSU_VERSION_TAG_FALLBACK := v0.0.1/KSU_VERSION_TAG_FALLBACK := $KSU_GIT_TAG/g" kernel/Kbuild
   #为KernelSU Next添加WildKSU管理器支持
   cd ../common/drivers/kernelsu
-  wget https://github.com/cctv18/oppo_oplus_realme_sm8650/raw/refs/heads/main/other_patch/apk_sign.patch
+  cp "$SCRIPT_DIR/other_patch/apk_sign.patch" .
   patch -p2 -N -F 3 < apk_sign.patch || true
 elif [[ "$KSU_BRANCH" == "k" || "$KSU_BRANCH" == "K" ]]; then
   echo "正在配置原版 KernelSU (tiann/KernelSU)..."
-  curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
+  curl -fLSs --retry 3 --retry-delay 2 "https://raw.githubusercontent.com/tiann/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
   cd ./KernelSU
   KSU_VERSION=$(expr $(curl -sI "https://api.github.com/repos/tiann/KernelSU/commits?sha=main&per_page=1" | grep -i "link:" | sed -n 's/.*page=\([0-9]*\)>; rel="last".*/\1/p') "+" 30000)
   sed -i "s/DKSU_VERSION=16/DKSU_VERSION=${KSU_VERSION}/" kernel/Kbuild
@@ -148,7 +193,7 @@ echo ">>> 应用 SUSFS&hook 补丁..."
 if [[ "$APPLY_SUSFS" == [yY] ]]; then
   echo ">>> 克隆补丁仓库..."
   git clone --depth=1 https://github.com/cctv18/susfs4oki.git susfs4ksu -b oki-android15-6.6
-  wget https://github.com/cctv18/oppo_oplus_realme_sm8650/raw/refs/heads/main/other_patch/69_hide_stuff.patch -O ./common/69_hide_stuff.patch
+  cp "$SCRIPT_DIR/other_patch/69_hide_stuff.patch" ./common/69_hide_stuff.patch
   cp ./susfs4ksu/kernel_patches/50_add_susfs_in_gki-android15-6.6.patch ./common/
   cp ./susfs4ksu/kernel_patches/fs/* ./common/fs/
   cp ./susfs4ksu/kernel_patches/include/linux/* ./common/include/linux/
@@ -169,11 +214,10 @@ cd "$WORKDIR/kernel_workspace"
 # ===== 应用 LZ4 & ZSTD 补丁 =====
 if [[ "$APPLY_LZ4" == "y" || "$APPLY_LZ4" == "Y" ]]; then
   echo ">>> 正在添加lz4 1.10.0 & zstd 1.5.7补丁..."
-  git clone --depth=1 https://github.com/Alhkxsj/oplus_kernel_plc110.git
-  cp ./oplus_kernel_plc110/zram_patch/001-lz4.patch ./common/
-  cp ./oplus_kernel_plc110/zram_patch/001-lz4-clearMake.patch ./common/
-  cp ./oplus_kernel_plc110/zram_patch/lz4armv8.S ./common/lib
-  cp ./oplus_kernel_plc110/zram_patch/002-zstd.patch ./common/
+  cp "$SCRIPT_DIR/zram_patch/001-lz4.patch" ./common/
+  cp "$SCRIPT_DIR/zram_patch/001-lz4-clearMake.patch" ./common/
+  cp "$SCRIPT_DIR/zram_patch/lz4armv8.S" ./common/lib
+  cp "$SCRIPT_DIR/zram_patch/002-zstd.patch" ./common/
   cd "$WORKDIR/kernel_workspace/common"
   git apply -p1 < 001-lz4.patch || true
   git apply -p1 < 001-lz4-clearMake.patch || true
@@ -274,7 +318,7 @@ if [[ "$APPLY_BETTERNET" == "y" || "$APPLY_BETTERNET" == "Y" ]]; then
   echo "CONFIG_IP6_NF_TARGET_MASQUERADE=y" >> "$DEFCONFIG_FILE"
   #由于部分机型的vintf兼容性检测规则，在开启CONFIG_IP6_NF_NAT后开机会出现"您的设备内部出现了问题。请联系您的设备制造商了解详情。"的提示，故添加一个配置修复补丁，在编译内核时隐藏CONFIG_IP6_NF_NAT=y但不影响对应功能编译
   cd common
-  wget https://github.com/Alhkxsj/oplus_kernel_plc110/raw/refs/heads/main/other_patch/config.patch
+  cp "$SCRIPT_DIR/other_patch/config.patch" .
   patch -p1 -F 3 < config.patch || true
   cd ..
 fi
@@ -325,17 +369,16 @@ if [[ "$APPLY_DROIDSPACES" == [sSeE] ]]; then
   # 容器内存限制走默认已开启的 CONFIG_MEMCG（memory.max / memory.low），无需额外配置
   echo "CONFIG_CGROUP_PIDS=y" >> "$DEFCONFIG_FILE"
   cd common
-  # SYSVIPC kABI 补丁：保证 task_struct 偏移不变，否则 vendor 模块加载失败
-  wget https://github.com/Alhkxsj/oplus_kernel_plc110/raw/refs/heads/main/droidspaces_patch/fix_sysvipc_kabi_6_7_8.patch
-  patch -p1 -F 3 < fix_sysvipc_kabi_6_7_8.patch
+  # SYSVIPC kABI 已在内核源码中修复（task_struct 的 KABI reserve 3/4/5），
+  # 无需再打 fix_sysvipc_kabi_6_7_8.patch。
   # 修补 oplus_bsp_midas 行为，避免开机崩溃
   # USER_NS 下命名空间内进程 find_task_by_vpid 返回 NULL，oplus_bsp_midas
   # 未判空直接解引用。此补丁返回 ghost task 兜底，是 USER_NS 能开机的前提
-  wget https://github.com/Alhkxsj/oplus_kernel_plc110/raw/refs/heads/main/droidspaces_patch/fix_oplus_bsp_midas.patch
+  cp "$SCRIPT_DIR/droidspaces_patch/fix_oplus_bsp_midas.patch" .
   patch -p1 -F 3 < fix_oplus_bsp_midas.patch
   # 应用 NTSync 补丁
-  wget https://github.com/Alhkxsj/oplus_kernel_plc110/raw/refs/heads/main/droidspaces_patch/ntsync_base.patch
-  wget https://github.com/Alhkxsj/oplus_kernel_plc110/raw/refs/heads/main/droidspaces_patch/ntsync_compat_android15-6.6.patch
+  cp "$SCRIPT_DIR/droidspaces_patch/ntsync_base.patch" .
+  cp "$SCRIPT_DIR/droidspaces_patch/ntsync_compat_android15-6.6.patch" .
   patch -p1 -F 3 < ntsync_base.patch || true
   patch -p1 -F 3 < ntsync_compat_android15-6.6.patch || true
   # cgroup CPU/PID 限制 KABI 补丁
@@ -344,7 +387,7 @@ if [[ "$APPLY_DROIDSPACES" == [sSeE] ]]; then
   # vendor 模块按冻结布局编译，加载时 MODVERSIONS CRC 校验失败 -> bootloop。
   # 该补丁把 CFS 带宽状态与 pids 控制器状态搬到结构体私有分配区，
   # 使所有 KMI 可见结构体字节不变，两个配置即可正常开机。
-  wget https://github.com/Alhkxsj/oplus_kernel_plc110/raw/refs/heads/main/droidspaces_patch/fix_cgroup_limits_kabi_6.6.89.patch
+  cp "$SCRIPT_DIR/droidspaces_patch/fix_cgroup_limits_kabi_6.6.89.patch" .
   patch -p1 -F 3 < fix_cgroup_limits_kabi_6.6.89.patch
   cd ..
   if [[ "$APPLY_DROIDSPACES" == [eE] ]]; then
@@ -356,7 +399,7 @@ if [[ "$APPLY_DROIDSPACES" == [sSeE] ]]; then
     # 添加 Lindroid EVDI DRM 驱动
     echo "CONFIG_DRM_LINDROID_EVDI=y" >> "$DEFCONFIG_FILE"
     cd common
-    wget https://github.com/Alhkxsj/oplus_kernel_plc110/raw/refs/heads/main/droidspaces_patch/evdi_drm.patch
+    cp "$SCRIPT_DIR/droidspaces_patch/evdi_drm.patch" .
     patch -p1 -F 3 < evdi_drm.patch || true
     cd ..
   fi
@@ -380,8 +423,12 @@ if [[ "$APPLY_BBG" == "y" || "$APPLY_BBG" == "Y" ]]; then
   echo ">>> 正在启用内核级基带保护..."
   echo "CONFIG_BBG=y" >> "$DEFCONFIG_FILE"
   cd ./common
-  curl -sSL https://github.com/cctv18/Baseband-guard/raw/master/setup.sh | bash
+  curl -fsSL --retry 3 --retry-delay 2 https://github.com/cctv18/Baseband-guard/raw/master/setup.sh | bash
   sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig
+  if ! grep -q 'baseband_guard' security/Kconfig; then
+    echo ">>> 错误：Baseband-guard 未写入 security/Kconfig，构建中止" >&2
+    exit 1
+  fi
   cd ..
 fi
 
@@ -401,13 +448,49 @@ if [[ -n "$SPOOF_VERSION" ]]; then
   BUILD_VERSION=$(echo "$SPOOF" | sed -nE 's/.*\) #([0-9]+).*/\1/p')
   BUILD_TIMESTAMP=$(echo "$SPOOF" | sed -nE 's/.*\) #[0-9]+ SMP PREEMPT (.*)$/\1/p')
 
+  if [[ -z "$RELEASE" || -z "$BUILD_USER" || -z "$BUILD_HOST" || -z "$COMPILER" || -z "$BUILD_VERSION" || -z "$BUILD_TIMESTAMP" ]]; then
+    echo ">>> 错误：无法完整解析伪装字符串，请确认是原厂 cat /proc/version 的完整输出" >&2
+    exit 1
+  fi
+  if [[ ! "$RELEASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9._+-]+)?$ ]]; then
+    echo ">>> 错误：release 含非法字符: $RELEASE" >&2
+    exit 1
+  fi
+  if [[ ! "$BUILD_VERSION" =~ ^[0-9]+$ ]]; then
+    echo ">>> 错误：build version 非数字: $BUILD_VERSION" >&2
+    exit 1
+  fi
+  if [[ "$COMPILER" == *'"'* ]]; then
+    echo ">>> 错误：compiler 字符串含双引号，无法安全写入 mkcompile_h" >&2
+    exit 1
+  fi
+
+  V=$(sed -n 's/^VERSION = //p' ./common/Makefile | head -n1)
+  P=$(sed -n 's/^PATCHLEVEL = //p' ./common/Makefile | head -n1)
+  S=$(sed -n 's/^SUBLEVEL = //p' ./common/Makefile | head -n1)
+  SOURCE_VERSION="$V.$P.$S"
+  if [[ -z "$V" || -z "$P" || -z "$S" ]]; then
+    echo ">>> 错误：无法读取内核源码版本" >&2
+    exit 1
+  fi
+  if [[ "$RELEASE" != "$SOURCE_VERSION" && "$RELEASE" != "$SOURCE_VERSION"-* ]]; then
+    echo ">>> 错误：伪装 release ($RELEASE) 与源码版本 ($SOURCE_VERSION) 不一致" >&2
+    echo ">>>       CONFIG_LOCALVERSION 只能伪装同版本内核的后缀" >&2
+    exit 1
+  fi
+
+  RELEASE_SUFFIX="${RELEASE#"$SOURCE_VERSION"}"
+  RELEASE_SUFFIX="${RELEASE_SUFFIX#-}"
   echo "    release=$RELEASE user=$BUILD_USER@$BUILD_HOST"
   echo "    version=$BUILD_VERSION timestamp=$BUILD_TIMESTAMP"
+  echo "    localversion=$RELEASE_SUFFIX"
 
-  # release
-  sudo sed -i "s|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION=\"-${RELEASE}\"|" ./common/arch/arm64/configs/gki_defconfig
+  if [[ -n "$RELEASE_SUFFIX" ]]; then
+    sudo sed -i "s|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION=\"-${RELEASE_SUFFIX}\"|" ./common/arch/arm64/configs/gki_defconfig
+  else
+    sudo sed -i 's|^CONFIG_LOCALVERSION=.*|CONFIG_LOCALVERSION=""|' ./common/arch/arm64/configs/gki_defconfig
+  fi
   echo "CONFIG_LOCALVERSION_AUTO=n" >> ./common/arch/arm64/configs/gki_defconfig
-  sed -i "\$s|echo \"\\\$res\"|echo \"-${RELEASE}\"|" ./common/scripts/setlocalversion
   sed -i 's/${scm_version}//' ./common/scripts/setlocalversion
 
   # USER/HOST/VERSION/TIMESTAMP
@@ -417,7 +500,12 @@ if [[ -n "$SPOOF_VERSION" ]]; then
   export KBUILD_BUILD_TIMESTAMP="$BUILD_TIMESTAMP"
 
   # COMPILER (mkcompile_h 无 env 入口)
-  sed -i "s|.*#define LINUX_COMPILER.*|#define LINUX_COMPILER \"${COMPILER}\"|" ./common/scripts/mkcompile_h
+  COMPILER_ESC=${COMPILER//\\/\\\\}
+  COMPILER_ESC=${COMPILER_ESC//&/\\&}
+  COMPILER_ESC=${COMPILER_ESC//|/\\|}
+  sed -i "s|.*#define LINUX_COMPILER.*|#define LINUX_COMPILER \"${COMPILER_ESC}\"|" ./common/scripts/mkcompile_h
+  SPOOF_RELEASE="$RELEASE"
+  export SPOOF_RELEASE
   echo ">>> 伪装完成"
 fi
 
@@ -431,18 +519,22 @@ make -j$(nproc --all) $BUILD_ARGS gki_defconfig
 
 # ===== 校验关键配置是否真的落进最终 .config =====
 # defconfig 里追加的行可能被依赖关系丢弃，必须以最终 .config 为准
-if [[ "$APPLY_DROIDSPACES" == [sSeE] ]]; then
-  for option in CFS_BANDWIDTH CGROUP_PIDS FAIR_GROUP_SCHED MODVERSIONS MEMCG; do
-    if ! grep -qx "CONFIG_${option}=y" out/.config; then
-      echo ">>> 错误：最终配置未启用 CONFIG_${option}，中止构建" >&2
-      exit 1
-    fi
-    echo ">>> 配置校验通过: CONFIG_${option}=y"
-  done
+"$SCRIPT_DIR/scripts/verify-config.sh" out/.config
+
+if [[ -n "${SPOOF_RELEASE:-}" ]]; then
+  ACTUAL_RELEASE=$(make -s $BUILD_ARGS kernelrelease)
+  if [[ "$ACTUAL_RELEASE" != "$SPOOF_RELEASE" ]]; then
+    echo ">>> 错误：kernelrelease=$ACTUAL_RELEASE，期望 $SPOOF_RELEASE" >&2
+    exit 1
+  fi
+  echo ">>> 版本校验通过: $ACTUAL_RELEASE"
 fi
 
 make -j$(nproc --all) $BUILD_ARGS all
 echo ">>> 内核编译成功！"
+
+# ===== 校验 KMI 冻结结构体大小 =====
+"$SCRIPT_DIR/scripts/verify-config.sh" out/.config out/vmlinux
 
 # ===== 选择使用 patch_linux (KPM补丁)=====
 # KPN 与 BakaSU/SukiSU/ksunext 内置 kpm 互斥，仅 k(原版KSU) 或 l(lkm/none) 时允许
@@ -473,9 +565,9 @@ cp "$OUT_DIR/Image" ./AnyKernel3/
 echo ">>> 进入 AnyKernel3 目录并打包 zip..."
 cd "$WORKDIR/kernel_workspace/AnyKernel3"
 
-# ===== 如果启用 lz4kd，则下载 zram.zip 并放入当前目录 =====
+# ===== 如果启用 lz4kd，则复制 zram.zip 并放入当前目录 =====
 if [[ "$APPLY_LZ4KD" == "y" || "$APPLY_LZ4KD" == "Y" ]]; then
-  wget https://raw.githubusercontent.com/Alhkxsj/oplus_kernel_plc110/refs/heads/main/zram.zip
+  cp "$SCRIPT_DIR/zram.zip" .
 fi
 
 if [[ "$USE_PATCH_LINUX" == [yY] ]]; then

@@ -6,6 +6,7 @@
 
 - **所有调试/安全相关 CONFIG 一律不改，不关、不调。** 包括但不限于：KASAN / KASAN_HW_TAGS / PAGE_OWNER / PAGE_PINNER / KFENCE / UBSAN / DEBUG_MEMORY_INIT。
 - 实测结论：这些项即便上游/社区文档说"可关"，在本设备上关掉会无法开机。不逐条赌，全部保留现状。
+- **已知例外**：Droidspaces `extend` 模式为支持 systemd-coredump 会设 `CONFIG_STATIC_USERMODEHELPER=n`。这是安全加固项的例外，只在 `extend` 下启用；不要把它扩展到普通构建。
 - SUSFS / KSU / HMBIRD 均为构建时外部 patch 注入，不在内核源码仓库内，源码层不动。
 
 ## 已完成
@@ -60,10 +61,19 @@ hmbird 6 项：
 - SUSFS try_umount 关闭（droidspaces 兼容）
 - kpm 互斥检查
 - USER_NS + fix_oplus_bsp_midas ghost-task guard
-- SYSVIPC kABI patch 恢复
+- SYSVIPC kABI 已在内核源码 `task_struct` 的 KABI reserve 3/4/5 中实现，构建流不再打 `fix_sysvipc_kabi_6_7_8.patch`（旧 patch 已删除）
 - CVE-2026-43499 patch 已合入源码，构建流步骤已移除
 - cgroup CPU/PID 限制 KABI patch（见下）
-- 构建后校验 `out/.config` 里 Droidspaces 关键项确实为 y
+- 构建后由 `scripts/verify-config.sh` 校验功能配置和 Droidspaces KMI 结构体大小，不再只检查 5 个 cgroup 配置
+
+## 构建校验
+
+`scripts/verify-config.sh <out/.config> [out/vmlinux]` 被 workflow 和 local builder 共用：
+
+- 按 `FEATURE_*` 开关检查最终 `.config`：KSU、SUSFS、LZ4KD、BBR、better-net、Droidspaces、ADIOS、Re-Kernel、BBG 等；
+- 固定检查 `CONFIG_NTFS3_FS=y`、`CONFIG_ZRAM=y`；
+- Droidspaces 构建额外用 `pahole` 校验 `task_group` / `css_set` / `cfs_rq` / `cgroup` / `cgroup_root` 的大小，防止 KMI 变化导致 vendor 模块加载失败；
+- 任何被请求但没真正落进 `.config` 的功能都会中止构建，避免产出名不副实的刷机包。
 
 ## 容器 CPU / 内存限制（CGROUP_PIDS + CFS_BANDWIDTH）
 
@@ -176,4 +186,4 @@ Droidspaces 的「CPU 限制」和「内存限制」需要 cgroup v2 的 `cpu` /
 
 ## 构建脚本协同
 
-内核源码仓库合入修复后，构建仓库（本仓库）的 builder / workflow 里对应的 `wget + patch` 步骤必须删除，否则 `set -e` 下 patch 失败会中断构建。已处理：CVE-2026-43499 的 wget+patch 步骤已从 builder.sh 和 workflow 中移除。
+构建仓库的 builder / workflow 现在直接使用仓库内的 patch 文件，不再 `wget` 自己的 patch。内核源码仓库合入修复后，必须同步删除对应本地 patch 和 apply 步骤，否则 `set -e` 下 patch 失败会中断构建。已处理：CVE-2026-43499 的 patch 步骤已从 builder 和 workflow 中移除；旧 `fix_sysvipc_kabi_6_7_8.patch` 已删除（源码已有 reserve 3/4/5 实现）。

@@ -65,7 +65,9 @@ OnePlus Ace 5 Ultra (PLC110) Dimensity 9400+ 6.6.89 (MT6991) kernel build.
 
 GitHub Actions: Actions → Run workflow.
 
-Local: `local/builder_6.6.89_mtk.sh`
+Local: `./local/builder_6.6.89_mtk.sh`
+
+Build verification: `scripts/verify-config.sh` checks requested feature configs and, for Droidspaces builds, the KMI struct sizes in `vmlinux`.
 
 ## kernel
 

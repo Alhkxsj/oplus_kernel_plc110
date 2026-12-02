@@ -1,0 +1,175 @@
+#!/bin/bash
+# Verify that requested features really landed in the final kernel config,
+# and optionally verify the KMI-frozen struct sizes in vmlinux.
+#
+# Usage:
+#   scripts/verify-config.sh <out/.config> [out/vmlinux]
+#
+# Feature switches (export before calling):
+#   FEATURE_KSU=0|1
+#   FEATURE_SUSFS=0|1
+#   FEATURE_LZ4KD=0|1
+#   FEATURE_BETTERNET=0|1
+#   FEATURE_BBR=0|1|default
+#   FEATURE_DROIDSPACES=0|standard|extend
+#   FEATURE_ADIOS=0|1
+#   FEATURE_REKERNEL=0|1
+#   FEATURE_BBG=0|1
+#   VERIFY_SOURCE_DEFAULTS=0|1   (default: 1, checks NTFS3/ZRAM)
+set -euo pipefail
+
+CONFIG_FILE=${1:-out/.config}
+VMLINUX=${2:-}
+
+if [[ ! -f "$CONFIG_FILE" ]]; then
+  echo "verify-config: config file not found: $CONFIG_FILE" >&2
+  exit 1
+fi
+
+checks=0
+failed=0
+
+enabled() {
+  [[ "${!1:-0}" == "1" ]]
+}
+
+require() {
+  local name=$1
+  checks=$((checks + 1))
+  if ! grep -qx "CONFIG_${name}=y" "$CONFIG_FILE"; then
+    echo "verify-config: missing CONFIG_${name}=y" >&2
+    failed=1
+  fi
+}
+
+require_value() {
+  local name=$1 value=$2
+  checks=$((checks + 1))
+  if ! grep -qx "CONFIG_${name}=${value}" "$CONFIG_FILE"; then
+    echo "verify-config: missing CONFIG_${name}=${value}" >&2
+    failed=1
+  fi
+}
+
+# README promises these two are built in.
+if [[ "${VERIFY_SOURCE_DEFAULTS:-1}" == "1" ]]; then
+  require NTFS3_FS
+  require ZRAM
+fi
+
+if enabled FEATURE_KSU; then
+  require KSU
+fi
+
+if enabled FEATURE_SUSFS; then
+  require KSU_SUSFS
+  require KSU_SUSFS_SUS_MOUNT
+  require KSU_SUSFS_SUS_MAP
+fi
+
+if enabled FEATURE_LZ4KD; then
+  for opt in ZSMALLOC CRYPTO_LZ4HC CRYPTO_LZ4K CRYPTO_LZ4KD CRYPTO_842; do
+    require "$opt"
+  done
+fi
+
+if enabled FEATURE_BETTERNET; then
+  for opt in NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_SET IP_SET IP6_NF_NAT; do
+    require "$opt"
+  done
+  require_value IP_SET_MAX 65534
+fi
+
+case "${FEATURE_BBR:-0}" in
+  0|"") ;;
+  1)
+    require TCP_CONG_BBR
+    ;;
+  default)
+    require TCP_CONG_BBR
+    require_value DEFAULT_TCP_CONG '"bbr"'
+    ;;
+  *)
+    echo "verify-config: invalid FEATURE_BBR=${FEATURE_BBR}" >&2
+    failed=1
+    ;;
+esac
+
+case "${FEATURE_DROIDSPACES:-0}" in
+  0|"") ;;
+  standard|extend)
+    for opt in \
+      PID_NS IPC_NS USER_NS SYSVIPC DEVTMPFS NAMESPACES POSIX_MQUEUE \
+      NTSYNC MACVLAN UNIX_DIAG PROC_CHILDREN \
+      FAIR_GROUP_SCHED CFS_BANDWIDTH CGROUP_PIDS MEMCG MODVERSIONS; do
+      require "$opt"
+    done
+    if [[ "$FEATURE_DROIDSPACES" == "extend" ]]; then
+      require BT_HCIVHCI
+      require DRM_LINDROID_EVDI
+    fi
+    ;;
+  *)
+    echo "verify-config: invalid FEATURE_DROIDSPACES=${FEATURE_DROIDSPACES}" >&2
+    failed=1
+    ;;
+esac
+
+if enabled FEATURE_ADIOS; then
+  require MQ_IOSCHED_ADIOS
+  require MQ_IOSCHED_DEFAULT_ADIOS
+fi
+
+if enabled FEATURE_REKERNEL; then
+  require REKERNEL
+fi
+
+if enabled FEATURE_BBG; then
+  require BBG
+fi
+
+if [[ -n "$VMLINUX" ]]; then
+  case "${FEATURE_DROIDSPACES:-0}" in
+    standard|extend)
+      if [[ ! -f "$VMLINUX" ]]; then
+        echo "verify-config: vmlinux not found: $VMLINUX" >&2
+        exit 1
+      fi
+      if ! command -v pahole >/dev/null 2>&1; then
+        echo "verify-config: pahole not found, cannot check KMI struct sizes" >&2
+        exit 1
+      fi
+
+      check_size() {
+        local name=$1 expected=$2 actual
+        checks=$((checks + 1))
+        actual=$(pahole -C "$name" "$VMLINUX" 2>/dev/null |
+          awk '/size:/ { for (i = 1; i <= NF; i++) if ($i == "size:") { gsub(/,/, "", $(i + 1)); size = $(i + 1) } } END { if (size != "") print size }' || true)
+        if [[ -z "$actual" ]]; then
+          echo "verify-config: pahole could not read struct $name" >&2
+          failed=1
+          return
+        fi
+        if [[ "$actual" != "$expected" ]]; then
+          echo "verify-config: KMI struct $name changed: expected $expected, got $actual" >&2
+          failed=1
+        else
+          echo "verify-config: $name = $actual bytes"
+        fi
+      }
+
+      check_size task_group 512
+      check_size css_set 424
+      check_size cfs_rq 384
+      check_size cgroup 1920
+      check_size cgroup_root 6272
+      ;;
+  esac
+fi
+
+if [[ "$failed" -ne 0 ]]; then
+  echo "verify-config: FAILED ($checks checks)" >&2
+  exit 1
+fi
+
+echo "verify-config: OK ($checks checks)"
