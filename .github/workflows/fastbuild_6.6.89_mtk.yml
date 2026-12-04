@@ -948,6 +948,8 @@ jobs:
       - name: 上传 ZIP 工件
         uses: actions/upload-artifact@v7
         with:
+          # release job 按 ak3name 下载，名称必须与输出文件名保持一致
+          name: ${{ steps.create_zip.outputs.ak3name }}
           path: ${{ github.workspace }}/kernel_workspace/AnyKernel*.zip
           archive: false
           if-no-files-found: error

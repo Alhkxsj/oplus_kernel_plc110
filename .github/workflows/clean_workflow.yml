@@ -39,8 +39,10 @@ jobs:
 
           runs=$(gh run list --repo "$GITHUB_REPOSITORY" --limit 1000 \
             --json databaseId,createdAt,status)
+          # 只把已完成的工作流计入保留数量，避免运行中的工作流挤掉已完成记录
           keep_ids=$(jq -r --arg current "$GITHUB_RUN_ID" --argjson keep "$CLEAN_TO_KEEP" \
-            '[.[] | select((.databaseId | tostring) != $current)]
+            '[.[] | select(.status == "completed")
+                  | select((.databaseId | tostring) != $current)]
              | sort_by(.createdAt) | reverse | .[0:$keep] | .[].databaseId' <<< "$runs")
 
           echo "保留最近 $CLEAN_TO_KEEP 个工作流"
