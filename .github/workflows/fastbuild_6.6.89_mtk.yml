@@ -100,7 +100,7 @@ on:
         type: boolean
         default: 'false'
       kernel_suffix:
-        description: '内核后缀(留空默认,开头别加连字符,勿加空格等影响指令运行的保留字符)'
+        description: '内核后缀(留空默认；仅允许半角字母、数字和 . _ + -，全角字符/空格会被拒绝)'
         required: false
         type: string
         default: ''
@@ -709,7 +709,8 @@ jobs:
             KERNEL_SUFFIX="${{ env.KERNEL_NAME }}"
           fi
           if [[ ! "$KERNEL_SUFFIX" =~ ^[A-Za-z0-9._+-]+$ ]]; then
-            echo "错误：内核后缀只能包含字母、数字、点、下划线、加号、减号" >&2
+            BAD=$(printf '%s' "$KERNEL_SUFFIX" | grep -o '[^A-Za-z0-9._+-]' | head -n1)
+            echo "错误：内核后缀只能包含半角字母、数字、点、下划线、加号、减号（发现非法字符：${BAD:-未知}）" >&2
             exit 1
           fi
           if [[ ${#KERNEL_SUFFIX} -gt 56 ]]; then

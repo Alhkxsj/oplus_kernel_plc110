@@ -12,7 +12,8 @@ MANIFEST=${MANIFEST:-oppo+oplus+realme}
 read -p "请输入自定义内核后缀（默认：android15-8-g29d86c5fc9dd-abogki428889875-4k）: " CUSTOM_SUFFIX
 CUSTOM_SUFFIX=${CUSTOM_SUFFIX:-android15-8-g29d86c5fc9dd-abogki428889875-4k}
 if [[ ! "$CUSTOM_SUFFIX" =~ ^[A-Za-z0-9._+-]+$ ]]; then
-  echo "错误：内核后缀只能包含字母、数字、点、下划线、加号、减号" >&2
+  bad=$(printf '%s' "$CUSTOM_SUFFIX" | grep -o '[^A-Za-z0-9._+-]' | head -n1)
+  echo "错误：内核后缀只能包含半角字母、数字、点、下划线、加号、减号（发现非法字符：${bad:-未知}）" >&2
   exit 1
 fi
 if [[ ${#CUSTOM_SUFFIX} -gt 56 ]]; then
