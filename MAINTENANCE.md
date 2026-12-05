@@ -108,6 +108,8 @@ hmbird 6 项：
 - Droidspaces `extend` 的 `BT_HCIVHCI` 在 `CONFIG_BT=m` 下会解析为 `m`，校验按 `y|m` 接受；
 - Droidspaces 构建额外用 `pahole` 校验 `task_group` / `css_set` / `cfs_rq` / `cgroup` / `cgroup_root` 的大小，防止 KMI 变化导致 vendor 模块加载失败；
 - 任何被请求但没真正落进 `.config` 的功能都会中止构建，避免产出名不副实的刷机包。
+- `kernel_suffix` / `CONFIG_LOCALVERSION` 只接受半角 `[A-Za-z0-9._+-]`；全角字符（例如 `～`）会被拒绝，并在日志中指出具体非法字符。
+- 2026-12-05 CI `47514476093`（`hmbird_enable=true`、Droidspaces `extend`）成功：配置阶段 77 项、KMI 阶段 82 项校验通过，产物 `AnyKernel3_BakaSU_35304_6.6_Alhkxsj_Ciallo.zip`。
 
 ## 容器 CPU / 内存限制（CGROUP_PIDS + CFS_BANDWIDTH）
 
@@ -208,7 +210,7 @@ QEMU 验证（6.6.89 + cgroup KABI / midas / ntsync / lz4 / zstd 补丁，`gki_d
 
 ### 1. 安全（最高优先级）
 
-拉取 stable 6.6.y changelog（6.6.90+），逐条核对是否已合，未合的按本仓库风格适配后提交。重点关注 UAF、race、提权类。
+6.6.90–6.6.163 的 CVE 已完成回移（6 项 + arm64 erratum 4118414，commit `32c20a87`）。后续每月按 6.6.y changelog 继续筛选未合入的 CVE。
 
 ### 2. 性能调优（运行时，不改源码）
 
@@ -220,7 +222,7 @@ QEMU 验证（6.6.89 + cgroup KABI / midas / ntsync / lz4 / zstd 补丁，`gki_d
 
 | 项目 | 频率 | 来源 |
 |---|---|---|
-| stable 6.6.y CVE | 每月 | kernel.org 6.6.y changelog |
+| stable 6.6.y CVE | 每月 | kernel.org 6.6.y changelog；已回移到 6.6.163（2026-12） |
 | BakaSU / SUSFS | 跟发布 | Baka-SU/BakaSU |
 | lz4 / zstd | 半年 | 上游 release |
 | HMBIRD | 不定期 | OPPO 提交 |

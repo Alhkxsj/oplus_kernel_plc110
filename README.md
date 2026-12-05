@@ -9,12 +9,15 @@ OnePlus Ace 5 Ultra (PLC110) Dimensity 9400+ 6.6.89 (MT6991) kernel build.
 ## Features
 
 - Based on OnePlus 6.6.89 OKI kernel source
-- Hmbird scheduler (with fixes)
+- Scheduler: EEVDF by default; `hmbird` switchable via the `hmbird_enable` input (off = pure EEVDF)
+  - EEVDF backports: forfeit vruntime on yield, PLACE_LAG fast path when `se->vlag == 0`, base slice 750us → 700us
 - BakaSU / SukiSU / KernelSU Next / KSU / None
 - SUSFS
 - lz4 1.10.0 + zstd 1.5.7
 - ADIOS IO scheduler, Re-Kernel, BBR / Brutal
 - Droidspaces container (standard / extend), incl. cgroup CPU / PID / memory limits
+- Container networking: nftables, ipset, IPVS, VXLAN, IPVLAN, bridge VLAN filtering, SCTP
+- Container storage: XFS, BTRFS, DM thin provisioning, tmpfs xattr/ACL
 - Baseband-guard
 - /proc/version spoof
 - Optional release publishing
@@ -24,12 +27,19 @@ OnePlus Ace 5 Ultra (PLC110) Dimensity 9400+ 6.6.89 (MT6991) kernel build.
 
 ## Kernel fixes
 
-### CVE (4)
+### CVE / security
 
 - CVE-2026-43499 rtmutex: `remove_waiter()` uses `waiter->task` instead of `current`; `rt_mutex_start_proxy_lock()` return check `ret < 0`; null waiter guard
 - CVE-2026-46242 epoll: `__ep_remove()` pins `@file` via `epi_fget()` before f_lock; `ep_free()` uses `kfree_rcu`; `WRITE_ONCE(epi->dying)` paired with reader
 - CVE-2026-53266 ebt_snat: `skb_ensure_writable()` before ARP SHA rewrite
 - CVE-2026-23111 nftables: `nft_map_catchall_deactivate()` genmask check fix
+- af_packet: integer overflow in `prb_calc_retire_blk_tmo()` (56d82862a0a2)
+- net: fanout UAF in `packet_release()` (fb9e0c1eeb39)
+- Bluetooth: UAF in `l2cap_sock_cleanup_listen()` (b5c2c3d0e9c4)
+- io_uring/poll: multishot recv missing EOF on wakeup race (e6f2c5a7d1b8)
+- f2fs: UAF of sbi in `f2fs_compress_write_end_io()` (39d4ee19c1e7)
+- usb: storage: memory leak in USB bulk transport (41e99fe20051)
+- arm64: erratum 4118414 (CVE-2025-10263), limited to cores whose MIDR definitions exist in this tree
 
 ### stable backport
 
@@ -51,6 +61,7 @@ OnePlus Ace 5 Ultra (PLC110) Dimensity 9400+ 6.6.89 (MT6991) kernel build.
 - `f2fs_map_blocks`: fiemap bounds fix (95e159ad3e52)
 - `f2fs/segment`: discard_cmd_cnt race fix
 - `f2fs/file`: pin file offset rounddown fix
+- `f2fs_compress_write_end_io`: sbi UAF fix (39d4ee19c1e7)
 
 ### hmbird
 
@@ -64,6 +75,10 @@ OnePlus Ace 5 Ultra (PLC110) Dimensity 9400+ 6.6.89 (MT6991) kernel build.
 ## Build
 
 GitHub Actions: Actions → Run workflow.
+
+- `hmbird_enable`: on = stock hmbird scheduler, off = pure EEVDF
+- `kernel_suffix`: half-width letters, digits and `. _ + -` only; full-width characters are rejected and the offending character is reported
+- `droidspaces_enable`: `standard` / `extend`
 
 Local: `./local/builder_6.6.89_mtk.sh`
 
