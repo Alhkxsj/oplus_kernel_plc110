@@ -70,12 +70,14 @@ hmbird 6 项：
 ### EEVDF 回移与 hmbird 开关（2026-12）
 
 - `sched/fair: Forfeit vruntime on yield`（`b0515a899ad1`）：修复 yield 后 vruntime 领先导致的调度循环。
+- `sched/fair: optimize the PLACE_LAG when se->vlag is zero`（`4423af84b297`）：少一次无意义的 PLACE_LAG 计算。
 - 默认 base slice 750us → 700us（`e9bed533ec80` 的常量部分）。
+- **未回移** `6d71a9c61604` / `c70fc32f4443`（EEVDF entity placement 修复）：它们依赖 6.12+ 的 `se->rel_deadline` 字段，而本树 `struct sched_entity` 没有该字段；该结构在 `android/abi_gki_aarch64.stg` 中冻结，加字段会破坏 KMI。
 - 构建流新增 hmbird 开关：
   - builder：交互项 `是否启用 hmbird 调度类`
   - workflow：`hmbird_enable` 输入（默认 true）
   - 关闭时追加 `CONFIG_HMBIRD_SCHED=n`，`verify-config.sh` 按 `FEATURE_HMBIRD` 断言最终 `.config`
-- 云端 CI `47466910800` 验证 `hmbird=false` 路径通过（verify-config 74 / 79 checks，KMI 不变）。
+- 云端 CI `47466910800` / `47472915915` 验证 `hmbird=false` 路径通过（verify-config 74 / 79 checks，KMI 不变）。
 
 ### 功能增强
 
