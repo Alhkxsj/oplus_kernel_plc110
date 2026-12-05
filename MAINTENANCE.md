@@ -153,6 +153,26 @@ Droidspaces 的「CPU 限制」和「内存限制」需要 cgroup v2 的 `cpu` /
 - 对方 `fix_oplus_bsp_midas.patch` 里 `strscpy` → `strncpy` + `"ghost-task-sentinel"`：`TASK_COMM_LEN` 只有 16，该字符串 17 字符，`strncpy` 会导致 `comm` 没有结尾 NUL，属回退，不采纳。
 - `other_patch/cve-2026-43499-rtmutex-6.6.patch`：已删除。修复早已合入源码（commit `f5d6ab3fb`），构建流步骤也已移除，留着的是比源码更旧的写法，容易误导。
 
+## 容器网络 / 文件系统扩展（2026-12，QEMU 实测）
+
+Droidspaces 构建在原有清单外追加以下配置（均为 y，QEMU `virt` 启动实测可用）：
+
+- 网络：`BRIDGE_VLAN_FILTERING`、`VXLAN`、`IPVLAN`、`NF_TABLES` 全家（`NF_TABLES_INET/IPV4/IPV6/ARP/NETDEV`、`NFT_CT/MASQ/NAT/REDIR/REDIRECT/REJECT/NUMGEN/FWD_NETDEV/FIB_IPV4/FIB_IPV6`）、`IP_VS` + `IP_VS_RR` + `NETFILTER_XT_MATCH_IPVS`、`IP_SCTP`
+- 文件系统/存储：`TMPFS_POSIX_ACL`、`TMPFS_XATTR`、`XFS_FS`、`BTRFS_FS`、`DM_THIN_PROVISIONING`
+
+**有意不启用**（均已实测确认原因）：
+
+- `CONFIG_CGROUP_DEVICE`：会让 `css_set` 424→448、`cgroup` 1920→1984、`cgroup_root` 6272→6336，破坏冻结 KMI，无补丁覆盖。
+- `CONFIG_BRIDGE_NETFILTER`：可编译运行，但 `net.bridge.bridge-nf-call-iptables` 默认为 1，Android 热点/桥接流量会额外经过 iptables，行为不可控。
+
+QEMU 验证（6.6.89 + cgroup KABI / midas / ntsync / lz4 / zstd 补丁，`gki_defconfig` 全量 + KASAN）：
+
+- `unshare`（mnt/pid/ipc/uts/net）、cgroup v2 挂载、`/dev/ntsync` 均正常
+- bridge / veth / macvlan / ipvlan / vxlan 创建成功，overlay 可挂载
+- `/proc/filesystems` 含 xfs、btrfs；`/proc/cgroups` 含 pids（无 devices，符合预期）
+- KMI：`task_group=512`、`css_set=424`、`cfs_rq=384`、`cgroup=1920`、`cgroup_root=6272`
+- Image 体积增量约 3.6 MiB（含 XFS/BTRFS/DM_THIN 对比基线）
+
 ## 待办
 
 ### 1. 安全（最高优先级）

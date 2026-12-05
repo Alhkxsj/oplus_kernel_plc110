@@ -565,11 +565,47 @@ jobs:
             # 容器进程数限制（cgroup v2 pids.max）
             # 容器内存限制走默认已开启的 CONFIG_MEMCG（memory.max / memory.low），无需额外配置
             echo "CONFIG_CGROUP_PIDS=y" >> ./arch/arm64/configs/gki_defconfig
-            # 未经测试的配置选项，可能导致bug
+            # ===== 容器网络与文件系统扩展（QEMU 实测通过）=====
+            # 以下配置均不改变 task_group/css_set/cgroup/cgroup_root 的 KMI 布局
+            echo "CONFIG_BRIDGE_VLAN_FILTERING=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_VXLAN=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_IPVLAN=y" >> ./arch/arm64/configs/gki_defconfig
+            # nftables（Docker / nft 防火墙）
+            echo "CONFIG_NF_TABLES=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NF_TABLES_INET=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NF_TABLES_IPV4=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NF_TABLES_IPV6=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NF_TABLES_ARP=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NF_TABLES_NETDEV=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NFT_CT=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NFT_MASQ=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NFT_NAT=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NFT_REDIR=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NFT_REJECT=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NFT_NUMGEN=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NFT_FWD_NETDEV=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NFT_FIB_IPV4=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NFT_FIB_IPV6=y" >> ./arch/arm64/configs/gki_defconfig
+            # IPVS（Docker Swarm / kube-proxy）
+            echo "CONFIG_IP_VS=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_IP_VS_RR=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NETFILTER_XT_MATCH_IPVS=y" >> ./arch/arm64/configs/gki_defconfig
+            # SCTP
+            echo "CONFIG_IP_SCTP=y" >> ./arch/arm64/configs/gki_defconfig
+            # tmpfs xattr/ACL（NixOS 等）
+            echo "CONFIG_TMPFS_POSIX_ACL=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_TMPFS_XATTR=y" >> ./arch/arm64/configs/gki_defconfig
+            # 容器存储驱动（可选）
+            echo "CONFIG_XFS_FS=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_BTRFS_FS=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_DM_THIN_PROVISIONING=y" >> ./arch/arm64/configs/gki_defconfig
+            # 不启用 CONFIG_CGROUP_DEVICE：实测会让 css_set 424->448、
+            # cgroup 1920->1984、cgroup_root 6272->6336，破坏冻结 KMI。
+            # 不启用 CONFIG_BRIDGE_NETFILTER：可编译运行，但 bridge-nf-call-iptables
+            # 默认为 1，Android 热点/桥接流量会额外经过 iptables，行为不可控。
             #echo "CONFIG_CGROUP_DEVICE=y" >> ./arch/arm64/configs/gki_defconfig
             #echo "CONFIG_FW_LOADER_COMPRESS=y" >> ./arch/arm64/configs/gki_defconfig
             #echo "CONFIG_BRIDGE_NETFILTER=y" >> ./arch/arm64/configs/gki_defconfig
-            #echo "CONFIG_NF_TABLES=y" >> ./arch/arm64/configs/gki_defconfig
             # 开启 NTSync
             echo "CONFIG_NTSYNC=y" >> ./arch/arm64/configs/gki_defconfig
             if [[ "${{ github.event.inputs.droidspaces_enable }}" == "extend" ]]; then

@@ -431,6 +431,44 @@ if [[ "$APPLY_DROIDSPACES" == [sSeE] ]]; then
   cp "$SCRIPT_DIR/droidspaces_patch/fix_cgroup_limits_kabi_6.6.89.patch" .
   apply_patch_or_skip fix_cgroup_limits_kabi_6.6.89.patch kernel/cgroup/cgroup-internal.h cgroup_pids_kabi
   cd ..
+  # ===== 容器网络与文件系统扩展（QEMU 实测通过）=====
+  # 以下配置均不改变 task_group/css_set/cgroup/cgroup_root 的 KMI 布局
+  echo "CONFIG_BRIDGE_VLAN_FILTERING=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_VXLAN=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_IPVLAN=y" >> "$DEFCONFIG_FILE"
+  # nftables（Docker / nft 防火墙）
+  echo "CONFIG_NF_TABLES=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_NF_TABLES_INET=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_NF_TABLES_IPV4=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_NF_TABLES_IPV6=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_NF_TABLES_ARP=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_NF_TABLES_NETDEV=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_NFT_CT=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_NFT_MASQ=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_NFT_NAT=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_NFT_REDIR=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_NFT_REJECT=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_NFT_NUMGEN=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_NFT_FWD_NETDEV=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_NFT_FIB_IPV4=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_NFT_FIB_IPV6=y" >> "$DEFCONFIG_FILE"
+  # IPVS（Docker Swarm / kube-proxy）
+  echo "CONFIG_IP_VS=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_IP_VS_RR=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_NETFILTER_XT_MATCH_IPVS=y" >> "$DEFCONFIG_FILE"
+  # SCTP
+  echo "CONFIG_IP_SCTP=y" >> "$DEFCONFIG_FILE"
+  # tmpfs xattr/ACL（NixOS 等）
+  echo "CONFIG_TMPFS_POSIX_ACL=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_TMPFS_XATTR=y" >> "$DEFCONFIG_FILE"
+  # 容器存储驱动（可选）
+  echo "CONFIG_XFS_FS=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_BTRFS_FS=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_DM_THIN_PROVISIONING=y" >> "$DEFCONFIG_FILE"
+  # 不启用 CONFIG_CGROUP_DEVICE：实测会让 css_set 424->448、
+  # cgroup 1920->1984、cgroup_root 6272->6336，破坏冻结 KMI。
+  # 不启用 CONFIG_BRIDGE_NETFILTER：可编译运行，但 bridge-nf-call-iptables
+  # 默认为 1，Android 热点/桥接流量会额外经过 iptables，行为不可控。
   if [[ "$APPLY_DROIDSPACES" == [eE] ]]; then
     echo "正在启用容器环境扩展支持..."
     # 开启虚拟 HCI 设备支持
