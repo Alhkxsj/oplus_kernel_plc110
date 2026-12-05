@@ -68,6 +68,11 @@ if [[ "${VERIFY_SOURCE_DEFAULTS:-1}" == "1" ]]; then
   require ZRAM
 fi
 
+# Verify persistent crash logging (ramoops / pstore).
+for opt in PRINTK PSTORE PSTORE_RAM PSTORE_CONSOLE PSTORE_PMSG; do
+  require "$opt"
+done
+
 if enabled FEATURE_KSU; then
   require KSU
 fi
