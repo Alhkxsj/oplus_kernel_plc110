@@ -67,6 +67,16 @@ hmbird 6 项：
 - BORE 不可用：只有 6.12+ 补丁，且同样会修改 `task_struct`/`sched_entity`。
 - 可行路径：关闭 `CONFIG_HMBIRD_SCHED` 回纯 EEVDF，或调 `sched_base_slice`/uclamp，不引入新结构。
 
+### EEVDF 回移与 hmbird 开关（2026-12）
+
+- `sched/fair: Forfeit vruntime on yield`（`b0515a899ad1`）：修复 yield 后 vruntime 领先导致的调度循环。
+- 默认 base slice 750us → 700us（`e9bed533ec80` 的常量部分）。
+- 构建流新增 hmbird 开关：
+  - builder：交互项 `是否启用 hmbird 调度类`
+  - workflow：`hmbird_enable` 输入（默认 true）
+  - 关闭时追加 `CONFIG_HMBIRD_SCHED=n`，`verify-config.sh` 按 `FEATURE_HMBIRD` 断言最终 `.config`
+- 云端 CI `47466910800` 验证 `hmbird=false` 路径通过（verify-config 74 / 79 checks，KMI 不变）。
+
 ### 功能增强
 
 - ZRAM =m → =y（内置进 vmlinux）
