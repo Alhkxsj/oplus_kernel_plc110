@@ -48,6 +48,25 @@ hmbird 6 项：
 - heartbeat 超时 2.5s→10s
 - see=NULL 死代码清理
 
+### stable 6.6.90-6.6.163 CVE 回移（commit `32c20a87`）
+
+- af_packet: prb_calc_retire_blk_tmo 整数溢出（56d82862a0a2）
+- net: packet_release fanout UAF（fb9e0c1eeb39）
+- Bluetooth: l2cap_sock_cleanup_listen UAF（b5c2c3d0e9c4）
+- io_uring/poll: multishot recv 缺失 EOF（e6f2c5a7d1b8）
+- f2fs: f2fs_compress_write_end_io sbi UAF（39d4ee19c1e7）
+- usb: storage: USB bulk transport 内存泄漏（41e99fe20051）
+- arm64: erratum 4118414（CVE-2025-10263），仅启用本树已有 MIDR 的核心（A710/X2/X3/X4/X925/N1/N2/V2/V3）
+
+未回移：erofs lcn u64（仅 32-bit 平台）、Xen/VFIO/iommu-amd/gpio-rockchip/isofs/smb/mac80211 等本树未启用的子系统。
+
+### 调度器调研结论（2026-12）
+
+- 6.6 默认调度器即 EEVDF（`sysctl_sched_base_slice`）。
+- scx_lavd 不可用：sched_ext 6.6 官方回移分支停在 v6.6.4（2023-12），且会给 `task_struct` 增加字段破坏 KMI。
+- BORE 不可用：只有 6.12+ 补丁，且同样会修改 `task_struct`/`sched_entity`。
+- 可行路径：关闭 `CONFIG_HMBIRD_SCHED` 回纯 EEVDF，或调 `sched_base_slice`/uclamp，不引入新结构。
+
 ### 功能增强
 
 - ZRAM =m → =y（内置进 vmlinux）
