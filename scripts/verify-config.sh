@@ -162,6 +162,16 @@ if enabled FEATURE_BBG; then
   require BBG
 fi
 
+if [[ "${FEATURE_HMBIRD:-1}" == "1" ]]; then
+  require HMBIRD_SCHED
+else
+  checks=$((checks + 1))
+  if grep -qE "^CONFIG_HMBIRD_SCHED=(y|m)" "$CONFIG_FILE"; then
+    echo "verify-config: hmbird requested disabled but CONFIG_HMBIRD_SCHED is set" >&2
+    failed=1
+  fi
+fi
+
 if [[ -n "$VMLINUX" ]]; then
   case "${FEATURE_DROIDSPACES:-0}" in
     standard|extend)

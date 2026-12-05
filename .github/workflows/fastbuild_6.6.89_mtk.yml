@@ -79,6 +79,11 @@ on:
         required: true
         type: boolean
         default: 'false'
+      hmbird_enable:
+        description: '是否启用 hmbird 调度类(一加自研调度；关闭则回到纯 EEVDF)'
+        required: true
+        type: boolean
+        default: 'true'
       baseband_guard:
         description: '是否开启内核级基带保护(阻止一切对非用户分区的写入，有效防止格机)'
         required: true
@@ -151,7 +156,7 @@ jobs:
           rm -f ./ccache
           
           echo "正在克隆源码仓库..."
-          aria2c -s16 -x16 -k1M https://github.com/Alhkxsj/android_kernel_oneplus_mt6991/archive/refs/heads/oneplus/mt6991_v_15.0.2_ace5_ultra_6.6.89.zip -o common.zip &&
+          aria2c -s16 -x16 -k1M https://github.com/Alhkxsj/android_kernel_oneplus_mt6991/archive/refs/heads/test-eevdf-hmbird.zip -o common.zip &&
           unzip -q common.zip &&
           mv android_kernel_oneplus_mt6991-* common &&
           rm -rf common.zip &
@@ -381,6 +386,17 @@ jobs:
           cp ../SukiSU_patch/other/zram/zram_patch/${{ env.KERNEL_VERSION }}/lz4kd.patch ./
           patch -p1 -N -F 3 < lz4kd.patch || true
           
+      - name: 调度器配置（hmbird / 纯 EEVDF）
+        run: |
+          cd kernel_workspace/common
+          if [[ "${{ github.event.inputs.hmbird_enable }}" == "false" ]]; then
+            echo "CONFIG_HMBIRD_SCHED=n" >> ./arch/arm64/configs/gki_defconfig
+            echo "已关闭 hmbird，使用纯 EEVDF"
+          else
+            echo "CONFIG_HMBIRD_SCHED=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "启用 hmbird 调度类"
+          fi
+
       - name: 添加SUSFS 配置项
         if: ${{ inputs.susfs_enable && (github.event.inputs.ksu_type == 'sukisu' || github.event.inputs.ksu_type == 'bakasu' || github.event.inputs.ksu_type == 'ksunext' || github.event.inputs.ksu_type == 'ksu') }}
         run: |
@@ -894,8 +910,10 @@ jobs:
           if [[ "${{ github.event.inputs.rekernel_enable }}" == "true" ]]; then FEATURE_REKERNEL=1; fi
           FEATURE_BBG=0
           if [[ "${{ github.event.inputs.baseband_guard }}" == "true" ]]; then FEATURE_BBG=1; fi
+          FEATURE_HMBIRD=1
+          if [[ "${{ github.event.inputs.hmbird_enable }}" == "false" ]]; then FEATURE_HMBIRD=0; fi
           export FEATURE_KSU FEATURE_SUSFS FEATURE_LZ4KD FEATURE_BETTERNET FEATURE_BBR
-          export FEATURE_DROIDSPACES FEATURE_ADIOS FEATURE_REKERNEL FEATURE_BBG
+          export FEATURE_DROIDSPACES FEATURE_ADIOS FEATURE_REKERNEL FEATURE_BBG FEATURE_HMBIRD
           export VERIFY_SOURCE_DEFAULTS=1
 
           make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="ccache clang" LD="ld.lld" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error gki_defconfig

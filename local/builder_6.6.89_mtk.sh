@@ -21,6 +21,8 @@ if [[ ${#CUSTOM_SUFFIX} -gt 56 ]]; then
 fi
 read -p "是否启用susfs？(y/n，默认：y): " APPLY_SUSFS
 APPLY_SUSFS=${APPLY_SUSFS:-y}
+read -p "是否启用 hmbird 调度类？(y/n，默认：y，n=纯 EEVDF): " APPLY_HMBIRD
+APPLY_HMBIRD=${APPLY_HMBIRD:-y}
 read -p "是否启用 KPM？(y-启用 KpatchNext独立kpm实现, n-关闭kpm，默认：n): " USE_PATCH_LINUX
 USE_PATCH_LINUX=${USE_PATCH_LINUX:-n}
 read -p "一键伪装 /proc/version（贴入原厂 cat /proc/version 输出，留空跳过）: " SPOOF_VERSION
@@ -103,8 +105,10 @@ FEATURE_REKERNEL=0
 [[ "$APPLY_REKERNEL" == [yY] ]] && FEATURE_REKERNEL=1
 FEATURE_BBG=0
 [[ "$APPLY_BBG" == [yY] ]] && FEATURE_BBG=1
+FEATURE_HMBIRD=1
+[[ "$APPLY_HMBIRD" == [nN] ]] && FEATURE_HMBIRD=0
 export FEATURE_KSU FEATURE_SUSFS FEATURE_LZ4KD FEATURE_BETTERNET FEATURE_BBR
-export FEATURE_DROIDSPACES FEATURE_ADIOS FEATURE_REKERNEL FEATURE_BBG
+export FEATURE_DROIDSPACES FEATURE_ADIOS FEATURE_REKERNEL FEATURE_BBG FEATURE_HMBIRD
 export VERIFY_SOURCE_DEFAULTS=1
 
 # ===== 创建工作目录 =====
@@ -169,7 +173,7 @@ echo ">>> 初始化仓库..."
 rm -rf kernel_workspace
 mkdir kernel_workspace
 cd kernel_workspace
-git clone --depth=1 https://github.com/Alhkxsj/android_kernel_oneplus_mt6991 -b oneplus/mt6991_v_15.0.2_ace5_ultra_6.6.89 common
+git clone --depth=1 https://github.com/Alhkxsj/android_kernel_oneplus_mt6991 -b test-eevdf-hmbird common
 echo ">>> 初始化仓库完成"
 
 # ===== 清除 abi 文件、替换版本后缀 =====
@@ -511,6 +515,14 @@ if [[ "$APPLY_DROIDSPACES" == [sSeE] ]]; then
     patch -p1 -N -F 3 < evdi_drm.patch || true
     cd ..
   fi
+fi
+
+# ===== 调度器：hmbird / 纯 EEVDF =====
+if [[ "$APPLY_HMBIRD" == [yY] ]]; then
+  echo "CONFIG_HMBIRD_SCHED=y" >> "$DEFCONFIG_FILE"
+else
+  # 关闭 hmbird 后 core.c/msm_drv.c 中的调用都在 #ifdef 内，自动回到 EEVDF
+  echo "CONFIG_HMBIRD_SCHED=n" >> "$DEFCONFIG_FILE"
 fi
 
 # ===== 启用ADIOS调度器 =====
