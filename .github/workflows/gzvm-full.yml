@@ -1,0 +1,60 @@
+name: PLC110 GZVM full kernel
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Alhkxsj/android_kernel_oneplus_mt6991
+          ref: 4c3b905f6f7cf13ce57a6d85c16458f7c660c666
+          persist-credentials: false
+          path: common
+      - uses: actions/checkout@v4
+        with:
+          repository: AnyLaySys/qemu-gzvm
+          ref: 59b6b27933831e19326171d4bdde20c1da145844
+          sparse-checkout: scripts/gzvm-module
+          persist-credentials: false
+          path: qemu
+      - name: Build Image and modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y flex bison libelf-dev libssl-dev dwarves bc kmod zstd libncurses-dev gcc-aarch64-linux-gnu
+          curl -fL --retry 4 -o clang.zip https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang18-r510928/clang-r510928.zip
+          echo '1221635c13d02c5f0c8abb93f38f5d43f5e2f86906ae2e18894ce63e90264164  clang.zip' | sha256sum -c -
+          unzip -q clang.zip -d clang18
+          export PATH="$PWD/clang18/bin:$PATH"
+          clang --version | grep r510928
+          export ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu-
+          export KCFLAGS="-O2 -Wno-error"
+          obj=$PWD/out
+          dist=$PWD/dist
+          mkdir -p "$dist"
+          make -C common O="$obj" gki_defconfig
+          make -C common O="$obj" olddefconfig
+          grep -qx CONFIG_MTK_GZVM=m out/.config
+          grep -qx CONFIG_MODVERSIONS=y out/.config
+          make -s -C common O="$obj" -j"$(nproc)" Image modules
+          cp out/{arch/arm64/boot/Image,vmlinux,System.map,.config,Module.symvers,modules.order,modules.builtin,include/config/kernel.release} dist/
+          cp out/arch/arm64/geniezone/gzvm.ko dist/gzvm-stock.ko
+          export TARGET_RELEASE="$(cat dist/kernel.release)" STOCK_KO="$dist/gzvm-stock.ko"
+          bash qemu/scripts/gzvm-module/build.sh common out irq irq module
+          cp irq/gzvm.ko dist/
+          tar -C out -cf - --null -T <(cd out && find . -name '*.ko' -print0) | zstd -T2 > dist/modules.tar.zst
+          cd dist
+          modinfo gzvm.ko
+          zstd -T2 --rm vmlinux
+          sha256sum .config * > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plc110-gzvm-full
+          path: dist/
+          include-hidden-files: true
+          retention-days: 7
