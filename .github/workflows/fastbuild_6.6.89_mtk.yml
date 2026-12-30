@@ -6,6 +6,7 @@ env:
   KERNEL_VERSION: '6.6'
   SUB_VERSION: '89_mtk'
   KERNEL_NAME: 'android15-8-g29d86c5fc9dd-abogki428889875-4k'
+  PLC110_KERNEL_SHA: 'b4174450dd9da7eae5d39c3d2c5de8573b49d5fa'
   CCACHE_KEY: ccache-ecsv4-mtk_6.6.89
 
 concurrency:
@@ -155,10 +156,10 @@ jobs:
           sudo chmod +x /usr/bin/ccache
           rm -f ./ccache
           
-          echo "正在克隆源码仓库..."
-          aria2c -s16 -x16 -k1M https://github.com/Alhkxsj/android_kernel_oneplus_mt6991/archive/refs/heads/oneplus/mt6991_v_15.0.2_ace5_ultra_6.6.89.zip -o common.zip &&
+          echo "PLC110 kernel commit $PLC110_KERNEL_SHA"
+          aria2c -s16 -x16 -k1M https://github.com/Alhkxsj/android_kernel_oneplus_mt6991/archive/${PLC110_KERNEL_SHA}.zip -o common.zip &&
           unzip -q common.zip &&
-          mv android_kernel_oneplus_mt6991-* common &&
+          mv "android_kernel_oneplus_mt6991-$PLC110_KERNEL_SHA" common &&
           rm -rf common.zip &
           SOURCE_PID=$!
           
@@ -544,19 +545,10 @@ jobs:
             cp "$GITHUB_WORKSPACE/droidspaces_patch/ntsync_compat_${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch" .
             patch -p1 -N -F 3 < ntsync_base.patch || true
             patch -p1 -N -F 3 < ntsync_compat_${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch || true
-            # cgroup CPU/PID 限制 KABI 补丁
-            # 本机 KMI 冻结时 CONFIG_CFS_BANDWIDTH=n CONFIG_CGROUP_PIDS=n，
-            # 直接开这两项会让 task_group 512->768 字节、css_set 424->448 字节，
-            # vendor 模块按冻结布局编译，加载时 MODVERSIONS CRC 校验失败 -> bootloop。
-            # 该补丁把 CFS 带宽状态与 pids 控制器状态搬到结构体私有分配区，
-            # 使所有 KMI 可见结构体字节不变，两个配置即可正常开机。
-            cp "$GITHUB_WORKSPACE/droidspaces_patch/fix_cgroup_limits_kabi_6.6.89.patch" .
-            if patch -p1 -N --dry-run -F 3 < fix_cgroup_limits_kabi_6.6.89.patch >/dev/null 2>&1; then
-              patch -p1 -N -F 3 < fix_cgroup_limits_kabi_6.6.89.patch
-            elif grep -q 'cgroup_pids_kabi' kernel/cgroup/cgroup-internal.h 2>/dev/null; then
-              echo "fix_cgroup_limits_kabi_6.6.89.patch 已应用，跳过"
-            else
-              echo "错误：fix_cgroup_limits_kabi_6.6.89.patch 无法应用" >&2
+            # CPU、PID、devices 和桥接过滤的 KABI 适配已集成到内核源码。
+            if ! grep -q 'CGROUP_PRIVATE_CONTROLLERS' include/linux/cgroup-defs.h ||
+               ! grep -q 'SKB_EXT_BRIDGE_PRIVATE' include/linux/skbuff.h; then
+              echo "错误：请使用包含 devices 和 br_netfilter KABI 修复的 PLC110 内核源码" >&2
               exit 1
             fi
             # 开启 Droidspaces 容器所需内核支持
@@ -644,13 +636,10 @@ jobs:
             echo "CONFIG_XFS_FS=y" >> ./arch/arm64/configs/gki_defconfig
             echo "CONFIG_BTRFS_FS=y" >> ./arch/arm64/configs/gki_defconfig
             echo "CONFIG_DM_THIN_PROVISIONING=y" >> ./arch/arm64/configs/gki_defconfig
-            # 不启用 CONFIG_CGROUP_DEVICE：实测会让 css_set 424->448、
-            # cgroup 1920->1984、cgroup_root 6272->6336，破坏冻结 KMI。
-            # 不启用 CONFIG_BRIDGE_NETFILTER：可编译运行，但 bridge-nf-call-iptables
-            # 默认为 1，Android 热点/桥接流量会额外经过 iptables，行为不可控。
-            #echo "CONFIG_CGROUP_DEVICE=y" >> ./arch/arm64/configs/gki_defconfig
-            #echo "CONFIG_FW_LOADER_COMPRESS=y" >> ./arch/arm64/configs/gki_defconfig
-            #echo "CONFIG_BRIDGE_NETFILTER=y" >> ./arch/arm64/configs/gki_defconfig
+            # v1 devices 控制器和 v2 设备 BPF 可并用。桥接流量默认经过 Netfilter。
+            echo "CONFIG_CGROUP_DEVICE=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_BRIDGE_NETFILTER=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NETFILTER_XT_MATCH_PHYSDEV=y" >> ./arch/arm64/configs/gki_defconfig
             # 开启 NTSync
             echo "CONFIG_NTSYNC=y" >> ./arch/arm64/configs/gki_defconfig
             if [[ "${{ github.event.inputs.droidspaces_enable }}" == "extend" ]]; then
@@ -813,6 +802,7 @@ jobs:
           sed -i "s|.*#define LINUX_COMPILER.*|#define LINUX_COMPILER \"${COMPILER_ESC}\"|" ./common/scripts/mkcompile_h
           echo "伪装完成"
       - name: 构建内核
+        id: kernel_build
         run: |
           WORKDIR="$(pwd)"
           export PATH="/usr/lib/ccache:$PATH"
@@ -948,6 +938,43 @@ jobs:
           echo "编译后空间:"
           df -h
 
+      - name: Collect final KMI evidence
+        if: always() && !cancelled() && steps.kernel_build.outcome == 'success'
+        shell: bash
+        run: |
+          set -eu
+          cd kernel_workspace/common/out
+          mkdir -p "$RUNNER_TEMP/kmi"
+          cp .config "$RUNNER_TEMP/kmi/kernel.config"
+          cp include/config/kernel.release "$RUNNER_TEMP/kmi/"
+          cp vmlinux.symvers "$RUNNER_TEMP/kmi/" || cp Module.symvers "$RUNNER_TEMP/kmi/"
+          sha256sum arch/arm64/boot/Image > "$RUNNER_TEMP/kmi/Image.sha256"
+          echo "$PLC110_KERNEL_SHA" > "$RUNNER_TEMP/kmi/source.sha"
+          python3 - <<'PYTHON'
+          import os, subprocess, pathlib
+          for line in subprocess.check_output(['readelf', '-SW', 'vmlinux'], text=True).splitlines():
+              fields = line.split()
+              if '.BTF' in fields:
+                  idx = fields.index('.BTF')
+                  off, size = (int(word, 16) for word in fields[idx+3:idx+5])
+                  with open('vmlinux','rb') as f:
+                      f.seek(off)
+                      data = f.read(size)
+                  assert len(data) == size and data[:2] == bytes.fromhex('9feb')
+                  pathlib.Path(os.environ['RUNNER_TEMP'], 'kmi', 'vmlinux.btf').write_bytes(data)
+                  break
+          else:
+              raise RuntimeError('No BTF found')
+          PYTHON
+
+      - name: Upload KMI evidence
+        if: always() && !cancelled() && steps.kernel_build.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: PLC110-KMI
+          path: ${{ runner.temp }}/kmi/
+          if-no-files-found: error
+
       - name: 保存新的 ccache 缓存
         if: inputs.ccache_update || steps.ccache-restore.outputs.cache-hit != 'true'
         continue-on-error: true
@@ -1019,6 +1046,7 @@ jobs:
           echo "KSU: ${KSU_TYPENAME} ${KSUVER}" >> ./ak3.log
           echo "Build: $TIME_NOW" >> ./ak3.log
           echo "Commit: $GITHUB_SHA" >> ./ak3.log
+          echo "Kernel source: $PLC110_KERNEL_SHA" >> ./ak3.log
           zip -z ../$AK3_NAME < ./ak3.log
 
       - name: 上传 Ccache 调试日志

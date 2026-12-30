@@ -94,7 +94,7 @@ hmbird 6 项：
 - USER_NS + fix_oplus_bsp_midas ghost-task guard
 - SYSVIPC kABI 已在内核源码 `task_struct` 的 KABI reserve 3/4/5 中实现，构建流不再打 `fix_sysvipc_kabi_6_7_8.patch`（旧 patch 已删除）
 - CVE-2026-43499 patch 已合入源码，构建流步骤已移除
-- cgroup CPU/PID 限制 KABI patch（见下）
+- 内核源码集成了 cgroup CPU、PID、devices 和桥接过滤的 KABI 适配
 - 构建后由 `scripts/verify-config.sh` 校验功能配置和 Droidspaces KMI 结构体大小，不再只检查 5 个 cgroup 配置
 
 ## 构建校验
@@ -106,7 +106,7 @@ hmbird 6 项：
 - BBR 默认项必须通过 `CONFIG_DEFAULT_BBR=y` 选择（`DEFAULT_TCP_CONG` 是 choice 派生字符串，直接赋值无效）；
 - 源码 `gki_defconfig` 默认 `CONFIG_TCP_CONG_BBR=y`，因此 BBR 关闭分支必须显式写 `CONFIG_TCP_CONG_BBR=n`，校验脚本也会反向断言；
 - Droidspaces `extend` 的 `BT_HCIVHCI` 在 `CONFIG_BT=m` 下会解析为 `m`，校验按 `y|m` 接受；
-- Droidspaces 构建额外用 `pahole` 校验 `task_group` / `css_set` / `cfs_rq` / `cgroup` / `cgroup_root` 的大小，防止 KMI 变化导致 vendor 模块加载失败；
+- Droidspaces 构建额外用 `pahole` 校验 16 个结构体的大小，并用 `vmlinux.symvers` 或 `Module.symvers` 校验 11 个冻结符号版本。
 - 任何被请求但没真正落进 `.config` 的功能都会中止构建，避免产出名不副实的刷机包。
 - `kernel_suffix` / `CONFIG_LOCALVERSION` 只接受半角 `[A-Za-z0-9._+-]`；全角字符（例如 `～`）会被拒绝，并在日志中指出具体非法字符。
 - 2026-12-05 CI `47514476093`（`hmbird_enable=true`、Droidspaces `extend`）成功：配置阶段 77 项、KMI 阶段 82 项校验通过，产物 `AnyKernel3_BakaSU_35304_6.6_Alhkxsj_Ciallo.zip`。
@@ -136,14 +136,14 @@ Droidspaces 的「CPU 限制」和「内存限制」需要 cgroup v2 的 `cpu` /
 
 ### 解法
 
-`droidspaces_patch/fix_cgroup_limits_kabi_6.6.89.patch`（源自 Goldzxcbug/sm8750_Droidspaces commit `a94c3d5`）：
+内核源码已集成并扩展原有的 `fix_cgroup_limits_kabi_6.6.89.patch`（源自 Goldzxcbug/sm8750_Droidspaces commit `a94c3d5`）。构建脚本不再重复应用旧补丁。
 
-- 把 PIDS 控制器状态从 `cgroup_subsys` 枚举里摘出来，放到 `struct cgroup` / `struct css_set` 自己的私有分配区尾部（`cgroup_pids_kabi` / `css_set_pids_kabi`），启动期静态对象用独立静态存储
+- pids、devices 共享分配在公开对象之后的私有存储，分别使用独立槽位。启动期静态对象使用独立静态存储。
 - 把 CFS 带宽状态搬到 `task_group` 私有 slab 分配区（`cfs_bandwidth` 在结构体里退化成 0 字节占位），root 组和 rq 的 CSD 状态用独立静态存储
 - 控制器遍历改走 `CGROUP_SUBSYS_COUNT_ACTIVE`，KMI 可见的数组边界一个不动
-- KABI 保留槽（含 MTK `ANDROID_VENDOR_DATA_ARRAY`）一律当作有效数据，不复用
+- cgroup 和调度器不复用 KABI 保留槽或 MTK `ANDROID_VENDOR_DATA_ARRAY`。网络部分只复用已核对的 Android KABI 槽。
 
-### 实测（本机 MTK 6.6.89 树）
+### 早期 CPU 和 PID 补丁实测（本机 MTK 6.6.89 树）
 
 `patch -p1 -F 3` 零 fuzz 应用（13 个文件，仅 `kernel/sched/core.c`、`kernel/sched/sched.h` 有 -1 行偏移），
 `kernel/cgroup/` + `kernel/sched/` 全部编译通过。pahole 结果与 `android/abi_gki_aarch64.stg` 完全一致：
@@ -156,7 +156,7 @@ Droidspaces 的「CPU 限制」和「内存限制」需要 cgroup v2 的 `cpu` /
 | `cgroup` | 1920 | 1920 |
 | `cgroup_root` | 6272 | 6272 |
 
-注意：这些配置**只在 Droidspaces 开启时**追加，且必须先打 KABI 补丁再开配置。补丁只适用于 KMI 冻结时两项均为 `n` 的树。
+这些配置只在 Droidspaces 开启时追加，适用于原厂关闭 CFS_BANDWIDTH、CGROUP_PIDS、CGROUP_DEVICE 和 BRIDGE_NETFILTER 的 PLC110。
 
 ### 与 Goldzxcbug/sm8750_Droidspaces 的差异核对（2026-10）
 
@@ -193,10 +193,13 @@ Droidspaces 构建在原有清单外追加以下配置（均为 y，QEMU `virt` 
 - 网络：`BRIDGE_VLAN_FILTERING`、`VXLAN`、`IPVLAN`、`NF_TABLES` 全家（`NF_TABLES_INET/IPV4/IPV6/ARP/NETDEV`、`NFT_CT/MASQ/NAT/REDIR/REDIRECT/REJECT/NUMGEN/FWD_NETDEV/FIB_IPV4/FIB_IPV6`）、`IP_VS` + `IP_VS_RR` + `NETFILTER_XT_MATCH_IPVS`、`IP_SCTP`
 - 文件系统/存储：`TMPFS_POSIX_ACL`、`TMPFS_XATTR`、`XFS_FS`、`BTRFS_FS`、`DM_THIN_PROVISIONING`
 
-**有意不启用**（均已实测确认原因）：
+标准版和扩展版都启用 `CGROUP_DEVICE`、`BRIDGE_NETFILTER`、`NETFILTER_XT_MATCH_PHYSDEV`。cgroup v1 挂载 devices 控制器后使用 devices.allow 和 devices.deny。v2 使用 `CGROUP_BPF` 的设备程序，没有 devices.allow 接口。
 
-- `CONFIG_CGROUP_DEVICE`：会让 `css_set` 424→448、`cgroup` 1920→1984、`cgroup_root` 6272→6336，破坏冻结 KMI，无补丁覆盖。
-- `CONFIG_BRIDGE_NETFILTER`：可编译运行，但 `net.bridge.bridge-nf-call-iptables` 默认为 1，Android 热点/桥接流量会额外经过 iptables，行为不可控。
+`netns_nf` 的第一个保留槽保存每个网络命名空间的扩展指针，桥接钩子与 IPVS 共用这块存储。`skb_ext` 的私有区域保存桥接扩展偏移，原厂 XFRM 编号保持 0。`net_bridge`、`net_bridge_port` 和 `nf_queue_entry` 的可选数据随所属对象分配，原厂字段不移动。
+
+桥接 IPv4、IPv6 和 ARP 的过滤开关沿用上游默认值 1。容器以外的桥接也会受防火墙规则影响，真机验证包括热点、VPN 和网络共享。构建结束时检查结构体大小以及网络、cgroup 关键符号的冻结 CRC。通过检查后仍需验证真机启动及厂商模块加载。
+
+以下是启用上述选项之前的历史测试记录。
 
 QEMU 验证（6.6.89 + cgroup KABI / midas / ntsync / lz4 / zstd 补丁，`gki_defconfig` 全量 + KASAN）：
 

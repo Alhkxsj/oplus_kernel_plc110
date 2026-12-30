@@ -2,8 +2,17 @@
 set -e
 
 # ===== 获取脚本目录 =====
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-cd "$SCRIPT_DIR"
+WORKDIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="$(cd "$WORKDIR/.." && pwd)"
+if [[ -n "${PLC110_KERNEL_SRC:-}" ]]; then
+  PLC110_KERNEL_SRC=$(git -C "$PLC110_KERNEL_SRC" rev-parse --show-toplevel)
+  if [[ ! -f "$PLC110_KERNEL_SRC/arch/arm64/configs/gki_defconfig" ||
+        "$PLC110_KERNEL_SRC/" == "$WORKDIR/kernel_workspace/"* ]]; then
+    echo "错误：请指定构建临时目录以外的 PLC110 内核 Git 工作树" >&2
+    exit 1
+  fi
+fi
+cd "$WORKDIR"
 
 # ===== 设置自定义参数 =====
 echo "===== 欧加真MT6991通用6.6.89 A15 OKI内核本地编译脚本 By Coolapk@cctv18 ====="
@@ -113,7 +122,6 @@ export FEATURE_DROIDSPACES FEATURE_ADIOS FEATURE_REKERNEL FEATURE_BBG FEATURE_HM
 export VERIFY_SOURCE_DEFAULTS=1
 
 # ===== 创建工作目录 =====
-WORKDIR="$SCRIPT_DIR"
 cd "$WORKDIR"
 
 # ===== 安装构建依赖 =====
@@ -174,7 +182,16 @@ echo ">>> 初始化仓库..."
 rm -rf kernel_workspace
 mkdir kernel_workspace
 cd kernel_workspace
-git clone --depth=1 https://github.com/Alhkxsj/android_kernel_oneplus_mt6991 -b oneplus/mt6991_v_15.0.2_ace5_ultra_6.6.89 common
+if [[ -n "${PLC110_KERNEL_SRC:-}" ]]; then
+  # 只在副本上应用构建补丁，包含已跟踪文件的暂存和未暂存修改。
+  git clone --local "$PLC110_KERNEL_SRC" common
+  git -C "$PLC110_KERNEL_SRC" diff --binary HEAD -- > local-kernel.patch
+  if [[ -s local-kernel.patch ]]; then
+    git -C common apply ../local-kernel.patch
+  fi
+else
+  git clone --depth=1 https://github.com/Alhkxsj/android_kernel_oneplus_mt6991 -b oneplus/mt6991_v_15.0.2_ace5_ultra_6.6.89 common
+fi
 echo ">>> 初始化仓库完成"
 
 # ===== 清除 abi 文件、替换版本后缀 =====
@@ -427,14 +444,12 @@ if [[ "$APPLY_DROIDSPACES" == [sSeE] ]]; then
   cp "$SCRIPT_DIR/droidspaces_patch/ntsync_compat_android15-6.6.patch" .
   patch -p1 -N -F 3 < ntsync_base.patch || true
   patch -p1 -N -F 3 < ntsync_compat_android15-6.6.patch || true
-  # cgroup CPU/PID 限制 KABI 补丁
-  # 本机 KMI 冻结时 CONFIG_CFS_BANDWIDTH=n CONFIG_CGROUP_PIDS=n，
-  # 直接开这两项会让 task_group 512->768 字节、css_set 424->448 字节，
-  # vendor 模块按冻结布局编译，加载时 MODVERSIONS CRC 校验失败 -> bootloop。
-  # 该补丁把 CFS 带宽状态与 pids 控制器状态搬到结构体私有分配区，
-  # 使所有 KMI 可见结构体字节不变，两个配置即可正常开机。
-  cp "$SCRIPT_DIR/droidspaces_patch/fix_cgroup_limits_kabi_6.6.89.patch" .
-  apply_patch_or_skip fix_cgroup_limits_kabi_6.6.89.patch kernel/cgroup/cgroup-internal.h cgroup_pids_kabi
+  # CPU、PID、devices 和桥接过滤的 KABI 适配已集成到内核源码。
+  if ! grep -q 'CGROUP_PRIVATE_CONTROLLERS' include/linux/cgroup-defs.h ||
+     ! grep -q 'SKB_EXT_BRIDGE_PRIVATE' include/linux/skbuff.h; then
+    echo "错误：请使用包含 devices 和 br_netfilter KABI 修复的 PLC110 内核源码" >&2
+    exit 1
+  fi
   cd ..
   # ===== 容器网络与文件系统扩展（QEMU 实测通过）=====
   # 以下配置均不改变 task_group/css_set/cgroup/cgroup_root 的 KMI 布局
@@ -499,10 +514,10 @@ if [[ "$APPLY_DROIDSPACES" == [sSeE] ]]; then
   echo "CONFIG_XFS_FS=y" >> "$DEFCONFIG_FILE"
   echo "CONFIG_BTRFS_FS=y" >> "$DEFCONFIG_FILE"
   echo "CONFIG_DM_THIN_PROVISIONING=y" >> "$DEFCONFIG_FILE"
-  # 不启用 CONFIG_CGROUP_DEVICE：实测会让 css_set 424->448、
-  # cgroup 1920->1984、cgroup_root 6272->6336，破坏冻结 KMI。
-  # 不启用 CONFIG_BRIDGE_NETFILTER：可编译运行，但 bridge-nf-call-iptables
-  # 默认为 1，Android 热点/桥接流量会额外经过 iptables，行为不可控。
+  # v1 devices 控制器和 v2 设备 BPF 可并用。桥接流量默认经过 Netfilter。
+  echo "CONFIG_CGROUP_DEVICE=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_BRIDGE_NETFILTER=y" >> "$DEFCONFIG_FILE"
+  echo "CONFIG_NETFILTER_XT_MATCH_PHYSDEV=y" >> "$DEFCONFIG_FILE"
   if [[ "$APPLY_DROIDSPACES" == [eE] ]]; then
     echo "正在启用容器环境扩展支持..."
     # 开启虚拟 HCI 设备支持

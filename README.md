@@ -15,7 +15,7 @@ OnePlus Ace 5 Ultra (PLC110) Dimensity 9400+ 6.6.89 (MT6991) kernel build.
 - SUSFS
 - lz4 1.10.0 + zstd 1.5.7
 - ADIOS IO scheduler, Re-Kernel, BBR / Brutal
-- Droidspaces container (standard / extend), incl. cgroup CPU / PID / memory limits
+- Droidspaces container (standard / extend), incl. cgroup CPU / PID / memory limits, v1 devices, v2 device BPF and bridge Netfilter
 - Container networking: nftables, ipset, IPVS, VXLAN, IPVLAN, bridge VLAN filtering, SCTP
 - Container storage: XFS, BTRFS, DM thin provisioning, tmpfs xattr/ACL
 - Baseband-guard
@@ -80,9 +80,11 @@ GitHub Actions: Actions → Run workflow.
 - `kernel_suffix`: half-width letters, digits and `. _ + -` only; full-width characters are rejected and the offending character is reported
 - `droidspaces_enable`: `standard` / `extend`
 
-Local: `./local/builder_6.6.89_mtk.sh`
+Run `./local/builder_6.6.89_mtk.sh` locally. To build from a local Git checkout, use
+`PLC110_KERNEL_SRC=/path/to/android_kernel_oneplus_mt6991 ./local/builder_6.6.89_mtk.sh`.
+The script clones the checkout and applies staged and unstaged changes to tracked files in the copy. Untracked files are excluded. With no override it uses the remote kernel branch.
 
-Build verification: `scripts/verify-config.sh` checks requested feature configs and, for Droidspaces builds, the KMI struct sizes in `vmlinux`.
+Build verification: `scripts/verify-config.sh` checks requested feature configs and, for Droidspaces builds, KMI struct sizes and selected frozen symbol CRCs. Container builds require the matching PLC110 kernel with the integrated cgroup and bridge KABI changes. Bridge filtering is on by default and also applies to Android bridges.
 
 ## kernel
 

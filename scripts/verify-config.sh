@@ -123,15 +123,19 @@ case "${FEATURE_DROIDSPACES:-0}" in
   standard|extend)
     for opt in \
       PID_NS IPC_NS USER_NS SYSVIPC DEVTMPFS NAMESPACES POSIX_MQUEUE \
+      UTS_NS NET_NS CPUSETS CGROUP_FREEZER CGROUP_CPUACCT BLK_CGROUP BPF_SYSCALL \
+      SECCOMP SECCOMP_FILTER KEYS INOTIFY_USER UNIX98_PTYS OVERLAY_FS VETH \
+      NF_CONNTRACK NF_NAT IP_NF_IPTABLES IP_NF_FILTER IP_NF_NAT IP_NF_TARGET_MASQUERADE \
+      NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_MATCH_CONNTRACK NETFILTER_XT_TARGET_MASQUERADE \
       NTSYNC MACVLAN UNIX_DIAG PROC_CHILDREN \
-      FAIR_GROUP_SCHED CFS_BANDWIDTH CGROUP_PIDS MEMCG MODVERSIONS; do
+      FAIR_GROUP_SCHED CFS_BANDWIDTH CGROUP_PIDS CGROUP_DEVICE CGROUP_BPF MEMCG \
+      ANDROID_KABI_RESERVE MODVERSIONS XFRM SKB_EXTENSIONS NETFILTER_XT_TARGET_TRACE; do
       require "$opt"
     done
-    # 容器网络/文件系统扩展：均不改变 KMI 可见结构体布局
-    # （CGROUP_DEVICE 与 BRIDGE_NETFILTER 已实测排除，见 builder/workflow 注释）
     for opt in \
       NETFILTER_XT_TARGET_LOG NETFILTER_XT_MATCH_RECENT \
-      BRIDGE_VLAN_FILTERING VXLAN IPVLAN \
+      BRIDGE BRIDGE_VLAN_FILTERING BRIDGE_NETFILTER NETFILTER_FAMILY_BRIDGE \
+      NETFILTER_XT_MATCH_PHYSDEV VXLAN IPVLAN IPVLAN_L3S NET_L3_MASTER_DEV \
       NF_TABLES NF_TABLES_INET NF_TABLES_IPV4 NF_TABLES_IPV6 NF_TABLES_ARP NF_TABLES_NETDEV \
       NFT_CT NFT_MASQ NFT_NAT NFT_REDIR NFT_REJECT NFT_NUMGEN NFT_FWD_NETDEV \
       NFT_FIB_IPV4 NFT_FIB_IPV6 \
@@ -207,11 +211,50 @@ if [[ -n "$VMLINUX" ]]; then
         fi
       }
 
+      check_size task_struct 4800
+      check_size rq 3840
       check_size task_group 512
       check_size css_set 424
       check_size cfs_rq 384
       check_size cgroup 1920
       check_size cgroup_root 6272
+      check_size net 4160
+      check_size netns_nf 224
+      check_size netns_ipv4 768
+      check_size net_device 2688
+      check_size sk_buff 240
+      check_size skb_ext 8
+      check_size nf_queue_entry 88
+      check_size net_bridge 1720
+      check_size net_bridge_port 776
+
+      # 大小相同也可能发生字段移动。核对 PLC110 原厂冻结的导出符号版本。
+      symvers="$(dirname "$VMLINUX")/vmlinux.symvers"
+      [[ -s "$symvers" ]] || symvers="$(dirname "$VMLINUX")/Module.symvers"
+      if [[ ! -s "$symvers" ]]; then
+        echo "verify-config: missing symbol versions next to $VMLINUX" >&2
+        exit 1
+      fi
+      check_crc() {
+        local name=$1 expected=$2 actual
+        checks=$((checks + 1))
+        actual=$(awk -v sym="$name" '$2 == sym && $3 == "vmlinux" { print tolower($1); exit }' "$symvers")
+        if [[ "$actual" != "$expected" ]]; then
+          echo "verify-config: $name expected $expected, got ${actual:-missing}" >&2
+          failed=1
+        fi
+      }
+      check_crc init_net 0xc9119916
+      check_crc nf_register_net_hook 0xe8867d7c
+      check_crc nf_unregister_net_hook 0xa04b99c5
+      check_crc nf_register_net_hooks 0xea5ec93a
+      check_crc nf_unregister_net_hooks 0x8ebb9546
+      check_crc nf_ct_attach 0x49279bb7
+      check_crc register_netdevice 0x63dc944b
+      check_crc skb_clone 0x2d1eb091
+      check_crc __skb_ext_put 0x42e61877
+      check_crc cgroup_taskset_first 0x3eac0313
+      check_crc devcgroup_check_permission 0x9e9eab95
       ;;
   esac
 fi
