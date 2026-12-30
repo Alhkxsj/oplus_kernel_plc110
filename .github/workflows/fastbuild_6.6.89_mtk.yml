@@ -6,7 +6,7 @@ env:
   KERNEL_VERSION: '6.6'
   SUB_VERSION: '89_mtk'
   KERNEL_NAME: 'android15-8-g29d86c5fc9dd-abogki428889875-4k'
-  PLC110_KERNEL_SHA: 'b4174450dd9da7eae5d39c3d2c5de8573b49d5fa'
+  PLC110_KERNEL_SHA: '04b5df1c4390c05b5d737a987b371eece1e40339'
   CCACHE_KEY: ccache-ecsv4-mtk_6.6.89
 
 concurrency:
@@ -368,9 +368,9 @@ jobs:
           cp "$GITHUB_WORKSPACE/zram_patch/lz4armv8.S" ./common/lib
           cp "$GITHUB_WORKSPACE/zram_patch/002-zstd.patch" ./common/
           cd ./common
-          git apply -p1 < 001-lz4.patch || true
-          git apply -p1 < 001-lz4-clearMake.patch || true
-          patch -p1 -N -F 3 < 002-zstd.patch || true
+          git apply -p1 < 001-lz4.patch
+          git apply -p1 < 001-lz4-clearMake.patch
+          patch --batch -p1 -N -F 0 < 002-zstd.patch
 
       - name: 应用 lz4kd 补丁
         if: inputs.lz4kd_enable
@@ -476,10 +476,7 @@ jobs:
           #启用 IPv6 网络地址转换
           echo "CONFIG_IP6_NF_NAT=y" >> ./common/arch/arm64/configs/gki_defconfig
           echo "CONFIG_IP6_NF_TARGET_MASQUERADE=y" >> ./common/arch/arm64/configs/gki_defconfig
-          #由于部分机型的vintf兼容性检测规则，在开启CONFIG_IP6_NF_NAT后开机会出现"您的设备内部出现了问题。请联系您的设备制造商了解详情。"的提示，故添加一个配置修复补丁，在编译内核时隐藏CONFIG_IP6_NF_NAT=y但不影响对应功能编译
-          cd common
-          cp "$GITHUB_WORKSPACE/other_patch/config.patch" .
-          patch -p1 -N -F 3 < config.patch || true
+          # 保留构建时的真实配置，让镜像内嵌配置与最终 .config 一致。
 
       - name: 添加 BBR 等一系列拥塞控制算法
         run: |

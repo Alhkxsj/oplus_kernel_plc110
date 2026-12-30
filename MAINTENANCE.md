@@ -106,7 +106,7 @@ hmbird 6 项：
 - BBR 默认项必须通过 `CONFIG_DEFAULT_BBR=y` 选择（`DEFAULT_TCP_CONG` 是 choice 派生字符串，直接赋值无效）；
 - 源码 `gki_defconfig` 默认 `CONFIG_TCP_CONG_BBR=y`，因此 BBR 关闭分支必须显式写 `CONFIG_TCP_CONG_BBR=n`，校验脚本也会反向断言；
 - Droidspaces `extend` 的 `BT_HCIVHCI` 在 `CONFIG_BT=m` 下会解析为 `m`，校验按 `y|m` 接受；
-- Droidspaces 构建额外用 `pahole` 校验 16 个结构体的大小，并用 `vmlinux.symvers` 或 `Module.symvers` 校验 11 个冻结符号版本。
+- Droidspaces 构建额外用 `pahole` 校验 17 个结构体的大小，并用 `vmlinux.symvers` 或 `Module.symvers` 校验 15 个关键符号版本及所有可比的 GKI 和 MTK 符号版本。
 - 任何被请求但没真正落进 `.config` 的功能都会中止构建，避免产出名不副实的刷机包。
 - `kernel_suffix` / `CONFIG_LOCALVERSION` 只接受半角 `[A-Za-z0-9._+-]`；全角字符（例如 `～`）会被拒绝，并在日志中指出具体非法字符。
 - 2026-12-05 CI `47514476093`（`hmbird_enable=true`、Droidspaces `extend`）成功：配置阶段 77 项、KMI 阶段 82 项校验通过，产物 `AnyKernel3_BakaSU_35304_6.6_Alhkxsj_Ciallo.zip`。
@@ -246,3 +246,7 @@ QEMU 验证（6.6.89 + cgroup KABI / midas / ntsync / lz4 / zstd 补丁，`gki_d
 ## 构建脚本协同
 
 构建仓库的 builder / workflow 现在直接使用仓库内的 patch 文件，不再 `wget` 自己的 patch。内核源码仓库合入修复后，必须同步删除对应本地 patch 和 apply 步骤，否则 `set -e` 下 patch 失败会中断构建。已处理：CVE-2026-43499 的 patch 步骤已从 builder 和 workflow 中移除；旧 `fix_sysvipc_kabi_6_7_8.patch` 已删除（源码已有 reserve 3/4/5 实现）。
+
+### PLC110 的块设备和压缩兼容性
+
+Btrfs 会选择 BLK_CGROUP_PUNT_BIO。队列和锁必须跟随 blkcg_gq 私有分配，保持公开对象 368 字节。Zstd 1.5.7 中需要具体压缩上下文的两个辅助函数单独编译，避免向既有导出接口引入私有类型。构建脚本在压缩补丁冲突时终止。增强网络启用 IPv6 NAT 时，镜像配置保留真实值。部分固件可能出现 VINTF 提示，需在目标固件验证。

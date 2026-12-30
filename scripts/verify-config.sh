@@ -218,6 +218,7 @@ if [[ -n "$VMLINUX" ]]; then
       check_size cfs_rq 384
       check_size cgroup 1920
       check_size cgroup_root 6272
+      check_size blkcg_gq 368
       check_size net 4160
       check_size netns_nf 224
       check_size netns_ipv4 768
@@ -244,6 +245,10 @@ if [[ -n "$VMLINUX" ]]; then
           failed=1
         fi
       }
+      check_crc bio_alloc_bioset 0xcfecab4e
+      check_crc submit_bio 0xce83ed34
+      check_crc zstd_init_cctx 0x0a84b15d
+      check_crc zstd_compress_cctx 0xf2628676
       check_crc init_net 0xc9119916
       check_crc nf_register_net_hook 0xe8867d7c
       check_crc nf_unregister_net_hook 0xa04b99c5
@@ -255,6 +260,11 @@ if [[ -n "$VMLINUX" ]]; then
       check_crc __skb_ext_put 0x42e61877
       check_crc cgroup_taskset_first 0x3eac0313
       check_crc devcgroup_check_permission 0x9e9eab95
+
+      # Run from the kernel root, as both builders do. Compare every shared
+      # vmlinux symbol to the frozen GKI, including MTK symbols.
+      checks=$((checks + 1))
+      python3 "$(dirname "$0")/verify-gki-crcs.py" "$symvers" || failed=1
       ;;
   esac
 fi

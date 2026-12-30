@@ -274,9 +274,9 @@ if [[ "$APPLY_LZ4" == "y" || "$APPLY_LZ4" == "Y" ]]; then
   cp "$SCRIPT_DIR/zram_patch/lz4armv8.S" ./common/lib
   cp "$SCRIPT_DIR/zram_patch/002-zstd.patch" ./common/
   cd "$WORKDIR/kernel_workspace/common"
-  git apply -p1 < 001-lz4.patch || true
-  git apply -p1 < 001-lz4-clearMake.patch || true
-  patch -p1 -N -F 3 < 002-zstd.patch || true
+  git apply -p1 < 001-lz4.patch
+  git apply -p1 < 001-lz4-clearMake.patch
+  patch --batch -p1 -N -F 0 < 002-zstd.patch
   cd "$WORKDIR/kernel_workspace"
 else
   echo ">>> 跳过 LZ4&ZSTD 补丁..."
@@ -375,11 +375,7 @@ if [[ "$APPLY_BETTERNET" == "y" || "$APPLY_BETTERNET" == "Y" ]]; then
   echo "CONFIG_IP_SET_LIST_SET=y" >> "$DEFCONFIG_FILE"
   echo "CONFIG_IP6_NF_NAT=y" >> "$DEFCONFIG_FILE"
   echo "CONFIG_IP6_NF_TARGET_MASQUERADE=y" >> "$DEFCONFIG_FILE"
-  #由于部分机型的vintf兼容性检测规则，在开启CONFIG_IP6_NF_NAT后开机会出现"您的设备内部出现了问题。请联系您的设备制造商了解详情。"的提示，故添加一个配置修复补丁，在编译内核时隐藏CONFIG_IP6_NF_NAT=y但不影响对应功能编译
-  cd common
-  cp "$SCRIPT_DIR/other_patch/config.patch" .
-  patch -p1 -N -F 3 < config.patch || true
-  cd ..
+  # 保留构建时的真实配置，让镜像内嵌配置与最终 .config 一致。
 fi
 
 # ===== 添加 BBR 等一系列拥塞控制算法 =====

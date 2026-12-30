@@ -4209,7 +4209,7 @@ diff --git a/lib/zstd/common/portability_macros.h b/lib/zstd/common/portability_
 -  #if ((defined(__clang__) && __has_attribute(__target__)) \
 +#  if ((defined(__clang__) && __has_attribute(__target__)) \
        || (defined(__GNUC__) \
-           && (__GNUC__ >= 5 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 8)))) \
+           && (__GNUC__ >= 11))) \
 -      && (defined(__x86_64__) || defined(_M_X64)) \
 +      && (defined(__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64)) \
        && !defined(__BMI2__)
@@ -23270,11 +23270,12 @@ diff --git a/lib/zstd/Makefile b/lib/zstd/Makefile
  # All rights reserved.
  #
  # This source code is licensed under both the BSD-style license (found in the
-@@ -26,6 +26,7 @@
+@@ -26,6 +26,8 @@
  		compress/zstd_lazy.o \
  		compress/zstd_ldm.o \
  		compress/zstd_opt.o \
 +		compress/zstd_preSplit.o \
++		zstd_ext_seq.o \
  
  zstd_decompress-y := \
  		zstd_decompress_module.o \
@@ -23310,15 +23311,7 @@ diff --git a/lib/zstd/zstd_compress_module.c b/lib/zstd/zstd_compress_module.c
   * All rights reserved.
   *
   * This source code is licensed under both the BSD-style license (found in the
-@@ -16,6 +16,7 @@
- 
- #include "common/zstd_deps.h"
- #include "common/zstd_internal.h"
-+#include "compress/zstd_compress_internal.h"
- 
- #define ZSTD_FORWARD_IF_ERR(ret)            \
- 	do {                                \
-@@ -79,12 +80,64 @@
+@@ -79,12 +79,18 @@
  }
  EXPORT_SYMBOL(zstd_get_params);
  
@@ -23334,56 +23327,10 @@ diff --git a/lib/zstd/zstd_compress_module.c b/lib/zstd/zstd_compress_module.c
  }
  EXPORT_SYMBOL(zstd_cctx_workspace_bound);
  
-+// Used by zstd_cctx_workspace_bound_with_ext_seq_prod()
-+static size_t dummy_external_sequence_producer(
-+	void *sequenceProducerState,
-+	ZSTD_Sequence *outSeqs, size_t outSeqsCapacity,
-+	const void *src, size_t srcSize,
-+	const void *dict, size_t dictSize,
-+	int compressionLevel,
-+	size_t windowSize)
-+{
-+	(void)sequenceProducerState;
-+	(void)outSeqs; (void)outSeqsCapacity;
-+	(void)src; (void)srcSize;
-+	(void)dict; (void)dictSize;
-+	(void)compressionLevel;
-+	(void)windowSize;
-+	return ZSTD_SEQUENCE_PRODUCER_ERROR;
-+}
-+
-+static void init_cctx_params_from_compress_params(
-+	ZSTD_CCtx_params *cctx_params,
-+	const zstd_compression_parameters *compress_params)
-+{
-+	ZSTD_parameters zstd_params;
-+	memset(&zstd_params, 0, sizeof(zstd_params));
-+	zstd_params.cParams = *compress_params;
-+	ZSTD_CCtxParams_init_advanced(cctx_params, zstd_params);
-+}
-+
-+size_t zstd_cctx_workspace_bound_with_ext_seq_prod(const zstd_compression_parameters *compress_params)
-+{
-+	ZSTD_CCtx_params cctx_params;
-+	init_cctx_params_from_compress_params(&cctx_params, compress_params);
-+	ZSTD_CCtxParams_registerSequenceProducer(&cctx_params, NULL, dummy_external_sequence_producer);
-+	return ZSTD_estimateCCtxSize_usingCCtxParams(&cctx_params);
-+}
-+EXPORT_SYMBOL(zstd_cctx_workspace_bound_with_ext_seq_prod);
-+
-+size_t zstd_cstream_workspace_bound_with_ext_seq_prod(const zstd_compression_parameters *compress_params)
-+{
-+	ZSTD_CCtx_params cctx_params;
-+	init_cctx_params_from_compress_params(&cctx_params, compress_params);
-+	ZSTD_CCtxParams_registerSequenceProducer(&cctx_params, NULL, dummy_external_sequence_producer);
-+	return ZSTD_estimateCStreamSize_usingCCtxParams(&cctx_params);
-+}
-+EXPORT_SYMBOL(zstd_cstream_workspace_bound_with_ext_seq_prod);
-+
  zstd_cctx *zstd_init_cctx(void *workspace, size_t workspace_size)
  {
  	if (workspace == NULL)
-@@ -160,5 +213,25 @@
+@@ -160,5 +166,25 @@
  }
  EXPORT_SYMBOL(zstd_end_stream);
  
@@ -23429,3 +23376,76 @@ diff --git a/lib/zstd/zstd_decompress_module.c b/lib/zstd/zstd_decompress_module
  }
  EXPORT_SYMBOL(zstd_reset_dstream);
  
+diff --git a/lib/zstd/zstd_ext_seq.c b/lib/zstd/zstd_ext_seq.c
+--- /dev/null
++++ b/lib/zstd/zstd_ext_seq.c
+@@ -0,0 +1,69 @@
++// SPDX-License-Identifier: GPL-2.0+ OR BSD-3-Clause
++/*
++ * Copyright (c) Meta Platforms, Inc. and affiliates.
++ * All rights reserved.
++ *
++ * This source code is licensed under both the BSD-style license (found in the
++ * LICENSE file in the root directory of this source tree) and the GPLv2 (found
++ * in the COPYING file in the root directory of this source tree).
++ * You may select, at your option, one of the above-listed licenses.
++ */
++
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/string.h>
++#include <linux/zstd.h>
++
++#include "common/zstd_deps.h"
++#include "common/zstd_internal.h"
++#include "compress/zstd_compress_internal.h"
++
++/*
++ * The producer helpers need a concrete ZSTD_CCtx_params. Keep private
++ * compressor definitions out of the public GKI wrapper translation unit.
++ */
++// Used by zstd_cctx_workspace_bound_with_ext_seq_prod()
++static size_t dummy_external_sequence_producer(
++	void *sequenceProducerState,
++	ZSTD_Sequence *outSeqs, size_t outSeqsCapacity,
++	const void *src, size_t srcSize,
++	const void *dict, size_t dictSize,
++	int compressionLevel,
++	size_t windowSize)
++{
++	(void)sequenceProducerState;
++	(void)outSeqs; (void)outSeqsCapacity;
++	(void)src; (void)srcSize;
++	(void)dict; (void)dictSize;
++	(void)compressionLevel;
++	(void)windowSize;
++	return ZSTD_SEQUENCE_PRODUCER_ERROR;
++}
++
++static void init_cctx_params_from_compress_params(
++	ZSTD_CCtx_params *cctx_params,
++	const zstd_compression_parameters *compress_params)
++{
++	ZSTD_parameters zstd_params;
++	memset(&zstd_params, 0, sizeof(zstd_params));
++	zstd_params.cParams = *compress_params;
++	ZSTD_CCtxParams_init_advanced(cctx_params, zstd_params);
++}
++
++size_t zstd_cctx_workspace_bound_with_ext_seq_prod(const zstd_compression_parameters *compress_params)
++{
++	ZSTD_CCtx_params cctx_params;
++	init_cctx_params_from_compress_params(&cctx_params, compress_params);
++	ZSTD_CCtxParams_registerSequenceProducer(&cctx_params, NULL, dummy_external_sequence_producer);
++	return ZSTD_estimateCCtxSize_usingCCtxParams(&cctx_params);
++}
++EXPORT_SYMBOL(zstd_cctx_workspace_bound_with_ext_seq_prod);
++
++size_t zstd_cstream_workspace_bound_with_ext_seq_prod(const zstd_compression_parameters *compress_params)
++{
++	ZSTD_CCtx_params cctx_params;
++	init_cctx_params_from_compress_params(&cctx_params, compress_params);
++	ZSTD_CCtxParams_registerSequenceProducer(&cctx_params, NULL, dummy_external_sequence_producer);
++	return ZSTD_estimateCStreamSize_usingCCtxParams(&cctx_params);
++}
++EXPORT_SYMBOL(zstd_cstream_workspace_bound_with_ext_seq_prod);
