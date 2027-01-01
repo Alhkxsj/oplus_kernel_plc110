@@ -6,7 +6,7 @@ env:
   KERNEL_VERSION: '6.6'
   SUB_VERSION: '89_mtk'
   KERNEL_NAME: 'android15-8-g29d86c5fc9dd-abogki428889875-4k'
-  PLC110_KERNEL_SHA: '04b5df1c4390c05b5d737a987b371eece1e40339'
+  PLC110_KERNEL_SHA: '29d9c8868cad7c6bc87019b8c1b15176f0f3a646'
   CCACHE_KEY: ccache-ecsv4-mtk_6.6.89
 
 concurrency:
